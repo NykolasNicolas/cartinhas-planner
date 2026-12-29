@@ -1,0 +1,1302 @@
+import {
+  MAX_LEVEL,
+  ROULETTE_ODDS,
+  STRATEGY_MODES,
+  ROMAN_LEVELS
+} from '../engine/constants.js';
+import {
+  computeGoalProgress,
+  computeSurplusMetrics,
+  computeFrontier,
+  evaluatePolicy,
+  interpolateDaysForExtraBudget
+} from '../engine/markov.js';
+import { runMonteCarlo, probabilityWithinBudget } from '../engine/montecarlo.js';
+import { getNextAction } from '../engine/advisor.js';
+import { PlannerStore } from '../state/store.js';
+import {
+  getCurrentVersion,
+  checkForUpdates,
+  dismissUpdateVersion
+} from '../updater/updater.js';
+
+const store = new PlannerStore();
+
+let currentTab = 'now';
+let simBudgetSlider = 20;
+let updateInfo = { status: 'idle', currentVersion: getCurrentVersion(), hasUpdate: false };
+let mcCacheKey = null;
+let mcCacheResult = null;
+let mcBaseSsssKey = null;
+let mcBaseSsssResult = null;
+let toastTimer = null;
+
+// DOM refs
+const $ = (id) => document.getElementById(id);
+const els = {
+  cardBar: $('cardBar'),
+  activeCardSelect: $('activeCardSelect'),
+  tabsNav: $('tabsNav'),
+  mainContent: $('mainContent'),
+  btnThemeToggle: $('btnThemeToggle'),
+  btnUndoTop: $('btnUndoTop'),
+  btnCopyVivaldi: $('btnCopyVivaldi'),
+  btnOpenTab: $('btnOpenTab'),
+  btnNewCardTop: $('btnNewCardTop'),
+  btnEditCard: $('btnEditCard'),
+  toast: $('toast'),
+  // Card modal
+  cardModal: $('cardModal'),
+  cardModalTitle: $('cardModalTitle'),
+  cardForm: $('cardForm'),
+  formCardId: $('formCardId'),
+  formCardName: $('formCardName'),
+  formCardSeries: $('formCardSeries'),
+  formTargetLevel: $('formTargetLevel'),
+  formStrategyMode: $('formStrategyMode'),
+  formInventorySection: $('formInventorySection'),
+  formInventoryGrid: $('formInventoryGrid'),
+  btnDeleteCard: $('btnDeleteCard'),
+  btnCloseCardModal: $('btnCloseCardModal'),
+  btnCancelCardModal: $('btnCancelCardModal'),
+  // Batch modal
+  batchModal: $('batchModal'),
+  batchForm: $('batchForm'),
+  batchGrid: $('batchGrid'),
+  batchNote: $('batchNote'),
+  batchImpactPreview: $('batchImpactPreview'),
+  btnCloseBatchModal: $('btnCloseBatchModal'),
+  btnCancelBatchModal: $('btnCancelBatchModal'),
+  // Update banner & modal
+  updateBanner: $('updateBanner'),
+  updateBannerTitle: $('updateBannerTitle'),
+  updateBannerSub: $('updateBannerSub'),
+  btnDownloadUpdate: $('btnDownloadUpdate'),
+  btnHowToUpdate: $('btnHowToUpdate'),
+  btnDismissUpdate: $('btnDismissUpdate'),
+  updateModal: $('updateModal'),
+  updateModalTitle: $('updateModalTitle'),
+  updateNotesBox: $('updateNotesBox'),
+  btnCloseUpdateModal: $('btnCloseUpdateModal'),
+  btnCloseUpdateModalFooter: $('btnCloseUpdateModalFooter'),
+  btnOpenReleasePage: $('btnOpenReleasePage'),
+  btnModalDownloadUpdate: $('btnModalDownloadUpdate'),
+  // Import file
+  importFileInput: $('importFileInput')
+};
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function fmtNum(val, decimals = 0) {
+  if (!Number.isFinite(val)) return '0';
+  return val.toLocaleString('pt-BR', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals
+  });
+}
+
+function fmtSelinhos(val) {
+  if (!Number.isFinite(val)) return '0';
+  if (val >= 100000) return `${fmtNum(val / 1000, 0)}k`;
+  if (val >= 10000) return `${fmtNum(val / 1000, 1)}k`;
+  return fmtNum(Math.round(val), 0);
+}
+
+function fmtTime(ts) {
+  const d = new Date(ts);
+  return d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+}
+
+function showToast(message) {
+  els.toast.textContent = message;
+  els.toast.classList.remove('hidden');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    els.toast.classList.add('hidden');
+  }, 2800);
+}
+
+function getPanelUrl() {
+  if (typeof chrome !== 'undefined' && chrome.runtime?.getURL) {
+    return chrome.runtime.getURL('panel.html');
+  }
+  return window.location.href;
+}
+
+function buildMcCacheKey(card, account, policyOverride = null) {
+  const invStr = Array.from({ length: 10 }, (_, i) => card.inventory[i + 1] || 0).join(',');
+  return `${card.id}|${card.targetLevel}|${policyOverride || card.strategyMode}|${account.dailyLimit}|${account.upgradesUsedToday}|${invStr}`;
+}
+
+function getCachedMonteCarlo(card, account) {
+  const key = buildMcCacheKey(card, account);
+  if (key !== mcCacheKey) {
+    mcCacheKey = key;
+    mcCacheResult = runMonteCarlo({
+      inventory: card.inventory,
+      targetLevel: card.targetLevel,
+      policyCode: card.strategyMode || 'ADAPTIVE',
+      dailyLimit: account.dailyLimit,
+      upgradesUsedToday: account.upgradesUsedToday,
+      iterations: 1500
+    });
+  }
+  return mcCacheResult;
+}
+
+function getCachedSsssMonteCarlo(card, account) {
+  const key = buildMcCacheKey(card, account, 'SSSS');
+  if (key !== mcBaseSsssKey) {
+    mcBaseSsssKey = key;
+    mcBaseSsssResult = runMonteCarlo({
+      inventory: card.inventory,
+      targetLevel: card.targetLevel,
+      policyCode: 'SSSS',
+      dailyLimit: account.dailyLimit,
+      upgradesUsedToday: account.upgradesUsedToday,
+      iterations: 1500
+    });
+  }
+  return mcBaseSsssResult;
+}
+
+// ============================================================
+// Render principal
+// ============================================================
+
+const SUN_ICON_SVG = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>`;
+const MOON_ICON_SVG = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>`;
+
+function applyTheme(theme) {
+  const isLight = theme === 'light';
+  document.documentElement.setAttribute('data-theme', isLight ? 'light' : 'dark');
+  if (els.btnThemeToggle) {
+    els.btnThemeToggle.innerHTML = isLight ? MOON_ICON_SVG : SUN_ICON_SVG;
+    els.btnThemeToggle.title = isLight ? 'Mudar para modo escuro' : 'Mudar para modo claro';
+    els.btnThemeToggle.setAttribute('aria-label', els.btnThemeToggle.title);
+  }
+}
+
+function render(state, canUndo) {
+  applyTheme(state.account?.theme || 'dark');
+  els.btnUndoTop.disabled = !canUndo;
+
+  const activeCard = store.getActiveCard();
+  if (!activeCard) {
+    els.cardBar.classList.add('hidden');
+    els.tabsNav.classList.add('hidden');
+    renderWelcome();
+    return;
+  }
+
+  els.cardBar.classList.remove('hidden');
+  els.tabsNav.classList.remove('hidden');
+
+  // Preenche dropdown de cartas salvas
+  els.activeCardSelect.innerHTML = state.cards
+    .map((c) => {
+      const doneTag = c.inventory[c.targetLevel] >= 1 ? ' ✓' : '';
+      const label = c.series ? `${c.name} (${c.series}) → Nv ${c.targetLevel}${doneTag}` : `${c.name} → Nv ${c.targetLevel}${doneTag}`;
+      return `<option value="${escapeHtml(c.id)}" ${c.id === activeCard.id ? 'selected' : ''}>${escapeHtml(label)}</option>`;
+    })
+    .join('');
+
+  // Atualiza aba ativa
+  document.querySelectorAll('.tab-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.tab === currentTab);
+  });
+
+  if (currentTab === 'now') {
+    renderNowTab(activeCard, state.account, canUndo);
+  } else if (currentTab === 'strategy') {
+    renderStrategyTab(activeCard, state.account);
+  } else {
+    renderEconomyTab(activeCard, state.account);
+  }
+}
+
+function renderWelcome() {
+  els.mainContent.innerHTML = `
+    <div class="welcome-card">
+      <img src="icons/icon128.png" alt="Cartinhas Planner" style="width:56px;height:56px;border-radius:12px;" />
+      <h2>Bem-vindo ao Cartinhas Planner</h2>
+      <p>
+        Planeje uma carta por vez estilo <strong>seelie.me</strong>: informe seu estoque por nível e descubra exatamente
+        qual carta roletar ou fundir agora.
+      </p>
+      <div class="welcome-actions">
+        <button id="btnWelcomeCreate" class="btn-primary">+ Adicionar Minha Carta</button>
+        <button id="btnWelcomeClaire" class="btn-ghost">Importar Exemplo: Claire Aoki (PDF)</button>
+      </div>
+      <div class="compliance-box">
+        <strong>Segurança total para sua conta:</strong> esta extensão não acessa, não lê e não clica em nenhum site.
+        Você faz cada giro manualmente no jogo e registra o resultado aqui com 1 clique.
+      </div>
+    </div>
+  `;
+
+  $('btnWelcomeCreate').addEventListener('click', () => openCardModal(null));
+  $('btnWelcomeClaire').addEventListener('click', async () => {
+    await store.importClaireTemplate();
+    showToast('Claire Aoki (PDF) carregada! Ajuste o estoque se ganhou +1 cópia.');
+  });
+}
+
+// ============================================================
+// ABA 1: AGORA (Copiloto Diário + Inventário)
+// ============================================================
+
+function renderNowTab(card, account, canUndo) {
+  const action = getNextAction(card, account);
+  const progress = action.progress;
+  const surplus = action.surplus;
+  const mc = getCachedMonteCarlo(card, account);
+
+  // Maior nível já possuído
+  let highestOwned = 0;
+  for (let lvl = MAX_LEVEL; lvl >= 1; lvl--) {
+    if ((card.inventory[lvl] || 0) > 0) {
+      highestOwned = lvl;
+      break;
+    }
+  }
+
+  // Texto do card Hero
+  let heroClass = 'kind-roll';
+  if (action.type === 'MERGE') heroClass = 'kind-merge';
+  else if (action.type === 'DAILY_LIMIT') heroClass = 'kind-limit';
+  else if (action.type === 'COMPLETE') heroClass = 'kind-complete';
+  else if (action.type === 'NEED_COPIES') heroClass = 'kind-need';
+
+  let heroControlsHtml = '';
+  if (action.type === 'ROLL') {
+    const o = action.odds;
+    const warningHtml = action.lowSelinhos
+      ? `<div class="warning-banner">
+           <span>Saldo manual (${fmtNum(account.selinhos)}) menor que ${o.cost} selinhos.</span>
+           <button id="btnQuickClaimHero" class="kpi-mini-btn">+${fmtNum(account.selinhosPerWindow)} Janela</button>
+         </div>`
+      : '';
+
+    const plus2Btn = o.bonusLevel
+      ? `<button class="outcome-btn ob-plus2" data-outcome="plus2">
+           <span class="ob-main">Bônus +2 → Nv ${o.bonusLevel}</span>
+           <span class="ob-sub">${Math.round(o.plus2 * 100)}% • 1 upgrade</span>
+         </button>`
+      : `<div class="outcome-btn" style="opacity:0.4;cursor:default;background:var(--surface-2);border-color:var(--border);">
+           <span class="ob-main">Sem Bônus +2</span>
+           <span class="ob-sub">Nível 4 não dá +2</span>
+         </div>`;
+
+    heroControlsHtml = `
+      ${warningHtml}
+      <div class="outcome-grid">
+        <button class="outcome-btn ob-plus1" data-outcome="plus1">
+          <span class="ob-main">Subiu +1 → Nv ${o.nextLevel}</span>
+          <span class="ob-sub">${Math.round(o.plus1 * 100)}% • 1 upgrade</span>
+        </button>
+        ${plus2Btn}
+        <button class="outcome-btn ob-nothing" data-outcome="nothing">
+          <span class="ob-main">Nada aconteceu (-${o.cost} selinhos)</span>
+          <span class="ob-sub">${Math.round(o.nothing * 100)}% • 0 upgrade • opcional registrar</span>
+        </button>
+        <button class="outcome-btn ob-drop1" data-outcome="drop1">
+          <span class="ob-main">${o.dropDestroys ? 'Desceu -1 (Destrói)' : `Desceu -1 → Nv ${o.level - 1}`}</span>
+          <span class="ob-sub">${Math.round(o.drop1 * 100)}% • 0 upgrade</span>
+        </button>
+        <button class="outcome-btn ob-destroy" data-outcome="destroy">
+          <span class="ob-main">Destruída</span>
+          <span class="ob-sub">${Math.round(o.destroy * 100)}% • 0 upgrade</span>
+        </button>
+      </div>
+    `;
+  } else if (action.type === 'MERGE') {
+    const multiBtn =
+      action.availablePairs > 1
+        ? `<button id="btnMergeAllSafe" class="btn-ghost">Fundir ${action.availablePairs} pares (${action.availablePairs * 2}→${action.availablePairs})</button>`
+        : '';
+    heroControlsHtml = `
+      <div class="merge-actions">
+        <button id="btnMergeOne" class="btn-success">Confirmar Fusão (2× Nv ${action.level} → 1× Nv ${action.nextLevel})</button>
+        ${multiBtn}
+      </div>
+    `;
+  } else if (action.type === 'DAILY_LIMIT') {
+    heroControlsHtml = `
+      <div class="merge-actions">
+        <button id="btnNewDayHero" class="btn-primary">Iniciar Novo Dia (Resetar 0/${account.dailyLimit})</button>
+        <button id="btnBatchFromHero" class="btn-ghost">+ Recebi Cartas</button>
+      </div>
+    `;
+  } else if (action.type === 'NEED_COPIES') {
+    heroControlsHtml = `
+      <div class="merge-actions">
+        <button id="btnBatchFromHero" class="btn-primary">+ Recebi Cartas (Troca / Drop)</button>
+        ${action.hasSingleMergeCards ? `<button id="btnSwitchAdaptiveHero" class="btn-ghost">Mudar para Adaptativo</button>` : ''}
+      </div>
+    `;
+  } else if (action.type === 'COMPLETE') {
+    heroControlsHtml = `
+      <div class="merge-actions">
+        <button id="btnCompleteNewCard" class="btn-primary">+ Planejar Próxima Carta</button>
+      </div>
+    `;
+  }
+
+  // Indicador de pontos de excedente seguro
+  const surplusGap = surplus.thresholdL1Remaining - surplus.lowLevelPoints;
+  const surplusSub =
+    progress.remainingNeeded === 0
+      ? 'Meta de Nv 5 atingida!'
+      : surplus.canSafeMergeL2
+        ? 'Fusão 1→2 e 2→3 liberadas!'
+        : surplus.canSafeMergeL1
+          ? 'Fusão 1→2 segura liberada!'
+          : `Faltam ${fmtNum(Math.max(0, surplusGap), 1)} pts p/ fundir 1→2`;
+
+  // Grade de inventário em 2 colunas verticais: Esquerda (1..5) e Direita (6..10)
+  const visibleLevels = Array.from({ length: MAX_LEVEL }, (_, i) => i + 1).filter(
+    (lvl) => lvl <= card.targetLevel || (card.inventory[lvl] || 0) > 0
+  );
+  const renderInvItem = (lvl) => {
+    const qty = card.inventory[lvl] || 0;
+    const isTarget = lvl === card.targetLevel;
+    const isActiveAction = (action.type === 'ROLL' || action.type === 'MERGE') && action.level === lvl;
+    return `
+      <div class="inv-item ${isTarget ? 'is-target' : ''} ${isActiveAction ? 'is-active-level' : ''}">
+        <span class="inv-lvl-tag lvl-${lvl}">Nv ${lvl}${isTarget ? ' ★' : ''}</span>
+        <div class="inv-controls">
+          <button class="inv-step-btn" data-inv-delta="-1" data-lvl="${lvl}" aria-label="Remover Nv ${lvl}">−</button>
+          <input class="inv-num-input" type="number" min="0" max="9999" value="${qty}" data-inv-input="${lvl}" aria-label="Quantidade Nv ${lvl}" />
+          <button class="inv-step-btn" data-inv-delta="1" data-lvl="${lvl}" aria-label="Adicionar Nv ${lvl}">+</button>
+        </div>
+      </div>
+    `;
+  };
+  const leftLevels = visibleLevels.filter((lvl) => lvl <= 5);
+  const rightLevels = visibleLevels.filter((lvl) => lvl >= 6);
+  const invLevelsHtml = `
+    <div class="inv-col">${leftLevels.map(renderInvItem).join('')}</div>
+    ${rightLevels.length ? `<div class="inv-col">${rightLevels.map(renderInvItem).join('')}</div>` : ''}
+  `;
+  const invGridClass = rightLevels.length ? 'inv-grid' : 'inv-grid inv-grid-single';
+
+  // Seção opcional de coringas (só aparece se ativado na carta)
+  let wildcardBarHtml = '';
+  if (card.useWildcards) {
+    const wcButtons = [1, 2, 3, 4]
+      .filter((lvl) => (account.wildcards[lvl] || 0) > 0 && (card.inventory[lvl] || 0) > 0 && lvl < card.targetLevel)
+      .map(
+        (lvl) =>
+          `<button class="kpi-mini-btn" data-use-wc="${lvl}">Usar Coringa Nv ${lvl} (${account.wildcards[lvl]})</button>`
+      )
+      .join('');
+    wildcardBarHtml = `
+      <div class="card">
+        <div class="card-header" style="margin-bottom:6px;">
+          <h3 class="card-title">Coringas ativos nesta carta</h3>
+          <span class="muted-text">1 carta + 1 coringa → +1 nível</span>
+        </div>
+        <div class="kpi-inline-btns">
+          ${wcButtons || '<span class="muted-text">Nenhum coringa disponível para os níveis atuais no estoque.</span>'}
+        </div>
+      </div>
+    `;
+  }
+
+  els.mainContent.innerHTML = `
+    <!-- Progresso da Carta -->
+    <section class="card">
+      <div class="progress-top">
+        <div>
+          <span class="progress-name">${escapeHtml(card.name)}</span>
+          ${card.series ? `<span class="progress-series">• ${escapeHtml(card.series)}</span>` : ''}
+        </div>
+        <span class="progress-goal">Meta: Nv ${card.targetLevel}</span>
+      </div>
+      <div class="progress-bar-track">
+        <div class="progress-bar-fill" style="width:${progress.progressPct.toFixed(1)}%"></div>
+      </div>
+      <div class="progress-sub">
+        <span>${progress.ownedAtGoal} / ${progress.totalNeeded} × Nv ${progress.goalCap} (${fmtNum(progress.progressPct, 1)}%)</span>
+        <span>Maior carta: ${highestOwned > 0 ? `Nv ${highestOwned}` : 'Nenhuma'}</span>
+      </div>
+    </section>
+
+    <div class="now-layout">
+      <div style="display:flex;flex-direction:column;gap:12px;">
+        <!-- Hero: Próxima Ação -->
+        <section class="hero-card ${heroClass}">
+          <div class="hero-badge-row">
+            <span class="hero-badge">${escapeHtml(action.badge)}</span>
+            <span class="muted-text" style="font-size:11px;">Estratégia: ${escapeHtml(card.strategyMode)}</span>
+          </div>
+          <h2 class="hero-title">${escapeHtml(action.title)}</h2>
+          <p class="hero-subtitle">${escapeHtml(action.subtitle)}</p>
+          ${action.reason ? `<p class="hero-reason">${escapeHtml(action.reason)}</p>` : ''}
+          ${heroControlsHtml}
+          <div class="hero-footer">
+            <span class="hero-footer-hint">Clicou errado? Desfaça instantaneamente.</span>
+            <button id="btnUndoHero" class="btn-ghost btn-sm" ${canUndo ? '' : 'disabled'}>↶ Desfazer</button>
+          </div>
+        </section>
+
+        <!-- KPIs -->
+        <section class="kpi-grid">
+          <div class="kpi-card">
+            <span class="kpi-label">Upgrades Hoje</span>
+            <span class="kpi-value">${account.upgradesUsedToday} / ${account.dailyLimit}</span>
+            <div class="kpi-inline-btns">
+              <button id="btnUpMinus" class="kpi-mini-btn">−1</button>
+              <button id="btnUpPlus" class="kpi-mini-btn">+1</button>
+              <button id="btnNewDayKpi" class="kpi-mini-btn">Novo Dia</button>
+            </div>
+          </div>
+
+          <div class="kpi-card">
+            <span class="kpi-label">Dias Restantes</span>
+            <span class="kpi-value">${mc.days.mean === 0 ? '0 d' : `~${fmtNum(mc.days.mean, 1)} d`}</span>
+            <span class="kpi-sub">${mc.days.mean === 0 ? 'Pronto por fusão!' : `P10–P90: ${mc.days.p10}–${mc.days.p90} d`}</span>
+          </div>
+
+          <div class="kpi-card">
+            <span class="kpi-label">Cópias L1 Extras</span>
+            <span class="kpi-value">${mc.extraL1.mean < 0.05 ? '0' : `~${fmtNum(mc.extraL1.mean, 1)}`}</span>
+            <span class="kpi-sub">${mc.extraL1.mean < 0.05 ? `Estoque fecha (${fmtNum(mc.probZeroExtra, 0)}%)` : `P90: ${mc.extraL1.p90} • Selinhos: ~${fmtSelinhos(mc.selinhos.mean)}`}</span>
+          </div>
+
+          <div class="kpi-card">
+            <span class="kpi-label">Pontos Seguros</span>
+            <span class="kpi-value">${fmtNum(surplus.lowLevelPoints, 1)} / ${progress.remainingNeeded}</span>
+            <span class="kpi-sub">${surplusSub}</span>
+          </div>
+        </section>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:12px;">
+        ${wildcardBarHtml}
+
+        <!-- Inventário Rápido -->
+        <section class="card">
+          <div class="card-header">
+            <h3 class="card-title">Inventário — ${escapeHtml(card.name)}</h3>
+            <button id="btnOpenBatch" class="btn-primary btn-sm">+ Recebi Cartas</button>
+          </div>
+          <div class="${invGridClass}">
+            ${invLevelsHtml}
+          </div>
+        </section>
+      </div>
+    </div>
+  `;
+
+  // Bindings da Aba Agora
+  els.mainContent.querySelectorAll('[data-outcome]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const outcome = btn.dataset.outcome;
+      await store.recordRollOutcome(card.id, action.level, outcome);
+      const msgs = {
+        plus1: `Subiu para Nv ${action.level + 1}! (+1 upgrade diário)`,
+        plus2: `BÔNUS +2! Subiu direto para Nv ${action.level + 2}!`,
+        nothing: `Nada registrado (-${action.cost} selinhos).`,
+        drop1: action.level === 1 ? 'Desceu no Nv 1 (destruída).' : `Desceu para Nv ${action.level - 1}.`,
+        destroy: `Carta Nv ${action.level} destruída.`
+      };
+      showToast(msgs[outcome] || 'Giro registrado.');
+    });
+  });
+
+  $('btnMergeOne')?.addEventListener('click', async () => {
+    await store.recordMerge(card.id, action.level, 1);
+    showToast(`Fusão feita: 2× Nv ${action.level} → 1× Nv ${action.nextLevel}!`);
+  });
+
+  $('btnMergeAllSafe')?.addEventListener('click', async () => {
+    await store.recordMerge(card.id, action.level, action.availablePairs);
+    showToast(`${action.availablePairs} fusões feitas: ${action.availablePairs * 2}× Nv ${action.level} → ${action.availablePairs}× Nv ${action.nextLevel}!`);
+  });
+
+  $('btnQuickClaimHero')?.addEventListener('click', async () => {
+    await store.claimSelinhosWindow();
+    showToast(`+${fmtNum(account.selinhosPerWindow)} selinhos adicionados!`);
+  });
+
+  $('btnNewDayHero')?.addEventListener('click', async () => {
+    await store.startNewDay();
+    showToast('Novo dia iniciado! Upgrades resetados para 0.');
+  });
+
+  $('btnNewDayKpi')?.addEventListener('click', async () => {
+    await store.startNewDay();
+    showToast('Novo dia iniciado! Upgrades resetados para 0.');
+  });
+
+  $('btnUpMinus')?.addEventListener('click', () => {
+    store.updateAccount({ upgradesUsedToday: Math.max(0, account.upgradesUsedToday - 1) }, 'Ajustar upgrades hoje (-1)');
+  });
+
+  $('btnUpPlus')?.addEventListener('click', () => {
+    store.updateAccount({ upgradesUsedToday: account.upgradesUsedToday + 1 }, 'Ajustar upgrades hoje (+1)');
+  });
+
+  $('btnBatchFromHero')?.addEventListener('click', () => openBatchModal(card));
+  $('btnOpenBatch')?.addEventListener('click', () => openBatchModal(card));
+  $('btnCompleteNewCard')?.addEventListener('click', () => openCardModal(null));
+  $('btnSwitchAdaptiveHero')?.addEventListener('click', async () => {
+    await store.updateCardMeta(card.id, { strategyMode: 'ADAPTIVE' });
+    showToast('Estratégia alterada para Adaptativo!');
+  });
+
+  $('btnUndoHero')?.addEventListener('click', handleUndo);
+
+  els.mainContent.querySelectorAll('[data-inv-delta]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const lvl = Number(btn.dataset.lvl);
+      const delta = Number(btn.dataset.invDelta);
+      store.adjustInventory(card.id, lvl, delta);
+    });
+  });
+
+  els.mainContent.querySelectorAll('[data-inv-input]').forEach((inp) => {
+    inp.addEventListener('change', () => {
+      const lvl = Number(inp.dataset.invInput);
+      const val = Math.max(0, Math.floor(Number(inp.value) || 0));
+      store.setInventoryLevel(card.id, lvl, val);
+    });
+  });
+
+  els.mainContent.querySelectorAll('[data-use-wc]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const lvl = Number(btn.dataset.useWc);
+      const ok = await store.useWildcardMerge(card.id, lvl);
+      if (ok) showToast(`Coringa Nv ${lvl} usado → +1 Nv ${lvl + 1}!`);
+    });
+  });
+}
+
+// ============================================================
+// ABA 2: ESTRATÉGIA (Fronteira Ótima + Simulador de Cópias Extras)
+// ============================================================
+
+function renderStrategyTab(card, account) {
+  const frontier = computeFrontier(card.inventory, card.targetLevel, account.dailyLimit, account.upgradesUsedToday);
+  const mcSsss = getCachedSsssMonteCarlo(card, account);
+  const ssssRow = frontier.find((r) => r.code === 'SSSS');
+  const mmmmRow = frontier.find((r) => r.code === 'MMMM');
+
+  const maxSlider = Math.max(40, Math.min(450, Math.ceil((mmmmRow?.extraL1 || 150) / 10) * 10));
+  if (simBudgetSlider > maxSlider) simBudgetSlider = Math.round(maxSlider / 2);
+
+  const interp = interpolateDaysForExtraBudget(
+    card.inventory,
+    card.targetLevel,
+    simBudgetSlider,
+    account.dailyLimit,
+    account.upgradesUsedToday
+  );
+  const chanceSsss = probabilityWithinBudget(mcSsss.extrasSorted, simBudgetSlider);
+
+  const modeOptions = STRATEGY_MODES.map(
+    (m) => `<option value="${m.id}" ${card.strategyMode === m.id ? 'selected' : ''}>${escapeHtml(m.label)}</option>`
+  ).join('');
+  const currentModeObj = STRATEGY_MODES.find((m) => m.id === card.strategyMode) || STRATEGY_MODES[0];
+
+  const rowsHtml = frontier
+    .map((row) => {
+      const isHighlight = card.strategyMode === row.code || (card.strategyMode === 'ADAPTIVE' && (row.code === 'MSSS' || row.code === 'MMSS'));
+      const costPerDay =
+        row.code === 'SSSS'
+          ? 'Base'
+          : row.copiesPerDaySaved
+            ? `${fmtNum(row.copiesPerDaySaved, 1)} L1/d`
+            : row.daysSaved < 0
+              ? 'Mais lenta'
+              : '—';
+      return `
+        <tr class="${isHighlight ? 'row-highlight' : ''}">
+          <td><strong>${row.code}</strong><span class="badge-mini">${escapeHtml(row.badge)}</span></td>
+          <td>${fmtNum(row.extraL1, 1)}</td>
+          <td><strong>${fmtNum(row.expectedDays, 1)} d</strong></td>
+          <td>${fmtSelinhos(row.expectedSelinhos)}</td>
+          <td>${costPerDay}</td>
+        </tr>
+      `;
+    })
+    .join('');
+
+  els.mainContent.innerHTML = `
+    <section class="card">
+      <div class="card-header">
+        <h3 class="card-title">Modo de Estratégia da Carta</h3>
+      </div>
+      <div class="form-row" style="margin-bottom:6px;">
+        <select id="strategyModeSelect">${modeOptions}</select>
+      </div>
+      <p class="muted-text">${escapeHtml(currentModeObj.description)}</p>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <h3 class="card-title">Simulador: "E se eu conseguir +X cópias L1?"</h3>
+      </div>
+      <div class="sim-box">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <span class="muted-text">Cópias Nv 1 extras conseguidas em trocas:</span>
+          <strong id="simBudgetVal" style="font-size:15px;color:var(--accent-text);">+${simBudgetSlider} L1</strong>
+        </div>
+        <input id="simBudgetInput" class="sim-slider" type="range" min="0" max="${maxSlider}" step="1" value="${simBudgetSlider}" />
+        <div class="sim-stats">
+          <div class="sim-stat">
+            <span class="sim-stat-lbl">Prazo Mínimo</span>
+            <span id="simDaysOut" class="sim-stat-val">~${fmtNum(interp.days, 1)} d</span>
+          </div>
+          <div class="sim-stat">
+            <span class="sim-stat-lbl">Chance sob SSSS</span>
+            <span id="simChanceOut" class="sim-stat-val">${fmtNum(chanceSsss, 1)}%</span>
+          </div>
+          <div class="sim-stat">
+            <span class="sim-stat-lbl">Selinhos Médios</span>
+            <span id="simSelinhosOut" class="sim-stat-val">~${fmtSelinhos(interp.selinhos)}</span>
+          </div>
+        </div>
+        <p id="simMixOut" class="muted-text" style="margin-top:8px;text-align:center;">Mistura ótima: <strong>${escapeHtml(interp.mixLabel)}</strong></p>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <h3 class="card-title">Fronteira Ótima (Recalculada ao Vivo)</h3>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Política</th>
+              <th>Extras L1</th>
+              <th>Dias</th>
+              <th>Selinhos</th>
+              <th>Custo/Dia</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rowsHtml}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  `;
+
+  $('strategyModeSelect').addEventListener('change', async (e) => {
+    await store.updateCardMeta(card.id, { strategyMode: e.target.value });
+    showToast(`Estratégia atualizada para ${e.target.value}.`);
+  });
+
+  $('simBudgetInput').addEventListener('input', (e) => {
+    simBudgetSlider = Number(e.target.value);
+    const nextInterp = interpolateDaysForExtraBudget(
+      card.inventory,
+      card.targetLevel,
+      simBudgetSlider,
+      account.dailyLimit,
+      account.upgradesUsedToday
+    );
+    const nextChance = probabilityWithinBudget(mcSsss.extrasSorted, simBudgetSlider);
+    $('simBudgetVal').textContent = `+${simBudgetSlider} L1`;
+    $('simDaysOut').textContent = `~${fmtNum(nextInterp.days, 1)} d`;
+    $('simChanceOut').textContent = `${fmtNum(nextChance, 1)}%`;
+    $('simSelinhosOut').textContent = `~${fmtSelinhos(nextInterp.selinhos)}`;
+    $('simMixOut').innerHTML = `Mistura ótima: <strong>${escapeHtml(nextInterp.mixLabel)}</strong>`;
+  });
+}
+
+// ============================================================
+// ABA 3: ECONOMIA & HISTÓRICO (100% Manual + Sorte Real + Vivaldi)
+// ============================================================
+
+function renderEconomyTab(card, account) {
+  const dailyIncome = (account.selinhosPerWindow || 0) * (account.windowsPerDay || 4);
+  const evalCur = evaluatePolicy(
+    card.inventory,
+    card.targetLevel,
+    card.strategyMode === 'ADAPTIVE' ? 'SSSS' : card.strategyMode,
+    account.dailyLimit,
+    account.upgradesUsedToday
+  );
+  const totalExpectedIncome = dailyIncome * Math.max(1, evalCur.expectedDays);
+  const selinhosSafe = !account.trackSelinhos || account.selinhos + totalExpectedIncome >= evalCur.expectedSelinhos;
+
+  // Tabela de sorte real vs teórica
+  const luckRows = [1, 2, 3, 4]
+    .map((lvl) => {
+      const st = card.stats.byLevel[lvl];
+      const o = ROULETTE_ODDS[lvl];
+      const realSuccessPct = st.spins > 0 ? ((st.plus1 + st.plus2) / st.spins) * 100 : null;
+      const theoSuccessPct = (o.plus1 + o.plus2) * 100;
+      const realBadPct = st.spins > 0 ? ((st.drop1 + st.destroyed) / st.spins) * 100 : null;
+      const theoBadPct = (o.drop1 + o.destroy) * 100;
+      return `
+        <tr>
+          <td><strong>Nv ${ROMAN_LEVELS[lvl]}</strong></td>
+          <td>${st.spins}</td>
+          <td>${realSuccessPct === null ? '—' : `${fmtNum(realSuccessPct, 1)}%`} <span class="muted-text">(${fmtNum(theoSuccessPct, 0)}%)</span></td>
+          <td>${realBadPct === null ? '—' : `${fmtNum(realBadPct, 1)}%`} <span class="muted-text">(${fmtNum(theoBadPct, 0)}%)</span></td>
+        </tr>
+      `;
+    })
+    .join('');
+
+  // Histórico recente
+  const histHtml = card.history.length
+    ? card.history
+        .slice(0, 40)
+        .map((h) => {
+          let cls = 'hist-add';
+          if (h.kind === 'MERGE' || h.kind === 'WILDCARD') cls = 'hist-merge';
+          else if (h.outcome === 'plus1' || h.outcome === 'plus2') cls = 'hist-plus1';
+          else if (h.outcome === 'drop1') cls = 'hist-drop1';
+          else if (h.outcome === 'destroy') cls = 'hist-destroy';
+          return `
+            <div class="history-item ${cls}">
+              <span>${escapeHtml(h.text)}</span>
+              <span class="history-time">${fmtTime(h.ts)}</span>
+            </div>
+          `;
+        })
+        .join('')
+    : '<p class="muted-text">Nenhuma ação registrada ainda nesta carta.</p>';
+
+  els.mainContent.innerHTML = `
+    <section class="card">
+      <div class="card-header">
+        <h3 class="card-title">Selinhos & Limite Diário (Manual)</h3>
+        <button id="btnClaimWindow" class="btn-success btn-sm">+${fmtNum(account.selinhosPerWindow)} Janela</button>
+      </div>
+      <div class="switch-row">
+        <span class="muted-text">Rastrear saldo de selinhos e avisar se faltar</span>
+        <input id="chkTrackSelinhos" type="checkbox" ${account.trackSelinhos ? 'checked' : ''} />
+      </div>
+      <div class="form-grid-2" style="margin-top:6px;">
+        <div class="form-row">
+          <label for="inpSelinhos">Saldo Atual</label>
+          <input id="inpSelinhos" type="number" min="0" value="${account.selinhos}" />
+        </div>
+        <div class="form-row">
+          <label for="inpDailyLimit">Limite Upgrades/Dia</label>
+          <input id="inpDailyLimit" type="number" min="1" max="50" value="${account.dailyLimit}" />
+        </div>
+      </div>
+      <div class="form-grid-2">
+        <div class="form-row">
+          <label for="inpSelinhosWindow">Selinhos / Janela</label>
+          <input id="inpSelinhosWindow" type="number" min="0" value="${account.selinhosPerWindow}" />
+        </div>
+        <div class="form-row">
+          <label for="inpWindowsDay">Janelas / Dia (00h/08h/14h/20h)</label>
+          <input id="inpWindowsDay" type="number" min="1" max="24" value="${account.windowsPerDay}" />
+        </div>
+      </div>
+      <div class="callout-info" style="margin-top:4px;">
+        Renda configurada: <strong>${fmtNum(dailyIncome)} selinhos/dia</strong>.
+        ${selinhosSafe
+          ? `Fluxo confortável: selinhos <strong>não são gargalo</strong> para esta meta (custo estimado ~${fmtSelinhos(evalCur.expectedSelinhos)}).`
+          : `Atenção: o custo estimado (~${fmtSelinhos(evalCur.expectedSelinhos)}) supera a renda prevista para o prazo.`}
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <h3 class="card-title">Coringas (Opcional)</h3>
+      </div>
+      <div class="switch-row">
+        <span class="muted-text">Habilitar uso de Coringas em <strong>${escapeHtml(card.name)}</strong> (desativado por padrão)</span>
+        <input id="chkUseWildcards" type="checkbox" ${card.useWildcards ? 'checked' : ''} />
+      </div>
+      <div class="mini-inv-grid" style="grid-template-columns:repeat(4,1fr);margin-top:8px;">
+        ${[1, 2, 3, 4]
+          .map(
+            (lvl) => `
+            <div class="mini-inv-cell">
+              <span>Cor. Nv ${lvl}</span>
+              <input type="number" min="0" value="${account.wildcards[lvl] || 0}" data-wc-input="${lvl}" />
+            </div>`
+          )
+          .join('')}
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <h3 class="card-title">Sorte Real vs. Probabilidade Oficial</h3>
+        <span class="muted-text">${card.stats.spins} giros • ${card.stats.merges} fusões</span>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Nível</th>
+              <th>Giros</th>
+              <th>Sucesso (Oficial)</th>
+              <th>Queda/Destr. (Oficial)</th>
+            </tr>
+          </thead>
+          <tbody>${luckRows}</tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <h3 class="card-title">Histórico Local (${escapeHtml(card.name)})</h3>
+      </div>
+      <div class="history-list">${histHtml}</div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <h3 class="card-title">Painel Web do Vivaldi & Backup</h3>
+      </div>
+      <p class="muted-text" style="margin-bottom:8px;">
+        No <strong>Vivaldi</strong>, copie a URL abaixo e cole no botão <strong>+</strong> da sua barra lateral (Painel Web) para deixar o planejador fixo ao lado do jogo!
+      </p>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;">
+        <button id="btnCopyUrlEcon" class="btn-primary btn-sm">📌 Copiar URL p/ Painel Web</button>
+        <button id="btnExportJson" class="btn-ghost btn-sm">Exportar Backup JSON</button>
+        <button id="btnImportJson" class="btn-ghost btn-sm">Importar JSON</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <h3 class="card-title">Atualizações da Extensão</h3>
+        <span class="muted-text">Versão atual: <strong>v${escapeHtml(getCurrentVersion())}</strong></span>
+      </div>
+      <p id="updateStatusText" class="muted-text" style="margin-bottom:8px;">${escapeHtml(formatUpdateStatusText(updateInfo))}</p>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;">
+        <button id="btnCheckUpdatesNow" class="btn-ghost btn-sm">Verificar atualizações agora</button>
+        ${updateInfo.hasUpdate ? `<button id="btnEconDownloadUpdate" class="btn-success btn-sm">Baixar v${escapeHtml(updateInfo.latestVersion)} (.zip)</button>` : ''}
+      </div>
+    </section>
+  `;
+
+  $('btnClaimWindow').addEventListener('click', async () => {
+    await store.claimSelinhosWindow();
+    showToast(`+${fmtNum(account.selinhosPerWindow)} selinhos adicionados!`);
+  });
+
+  $('chkTrackSelinhos').addEventListener('change', (e) => {
+    store.updateAccount({ trackSelinhos: e.target.checked });
+  });
+  $('inpSelinhos').addEventListener('change', (e) => {
+    store.updateAccount({ selinhos: Number(e.target.value) });
+  });
+  $('inpDailyLimit').addEventListener('change', (e) => {
+    store.updateAccount({ dailyLimit: Number(e.target.value) });
+  });
+  $('inpSelinhosWindow').addEventListener('change', (e) => {
+    store.updateAccount({ selinhosPerWindow: Number(e.target.value) });
+  });
+  $('inpWindowsDay').addEventListener('change', (e) => {
+    store.updateAccount({ windowsPerDay: Number(e.target.value) });
+  });
+
+  $('chkUseWildcards').addEventListener('change', (e) => {
+    store.updateCardMeta(card.id, { useWildcards: e.target.checked });
+  });
+
+  els.mainContent.querySelectorAll('[data-wc-input]').forEach((inp) => {
+    inp.addEventListener('change', () => {
+      const lvl = Number(inp.dataset.wcInput);
+      store.updateAccount({ wildcards: { [lvl]: Number(inp.value) } });
+    });
+  });
+
+  $('btnCopyUrlEcon').addEventListener('click', copyVivaldiUrl);
+  $('btnExportJson').addEventListener('click', exportBackup);
+  $('btnImportJson').addEventListener('click', () => els.importFileInput.click());
+  $('btnCheckUpdatesNow').addEventListener('click', async () => {
+    const btn = $('btnCheckUpdatesNow');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Verificando...';
+    }
+    updateInfo = await checkForUpdates({ force: true });
+    renderUpdateBanner();
+    if (currentTab === 'economy') {
+      render(store.state, store.canUndo());
+    }
+    if (updateInfo.status === 'update_available') {
+      showToast(`Nova versão v${updateInfo.latestVersion} disponível!`);
+    } else if (updateInfo.status === 'up_to_date') {
+      showToast(`Você já está na versão mais recente (v${updateInfo.currentVersion}).`);
+    } else if (updateInfo.status === 'unconfigured') {
+      showToast('Configure o repositório GitHub em src/updater/updater.js.');
+    } else {
+      showToast(updateInfo.error || 'Não foi possível verificar atualizações agora.');
+    }
+  });
+  $('btnEconDownloadUpdate')?.addEventListener('click', () => openUpdateDownload(true));
+}
+
+function formatUpdateStatusText(info) {
+  if (!info || info.status === 'unconfigured') {
+    return 'Checagem automática pronta — falta apenas configurar o repositório (usuario/repo) em src/updater/updater.js.';
+  }
+  if (info.status === 'update_available') {
+    return `Nova versão v${info.latestVersion} disponível no GitHub Releases!`;
+  }
+  if (info.status === 'up_to_date') {
+    return `Você está na versão mais recente (v${info.currentVersion}).`;
+  }
+  if (info.status === 'no_releases') {
+    return 'Nenhum release publicado ainda no repositório configurado.';
+  }
+  if (info.status === 'error') {
+    return `Não foi possível verificar agora (${info.error || 'sem conexão'}).`;
+  }
+  return `Repositório configurado: ${info.repo || '—'}.`;
+}
+
+function renderUpdateBanner() {
+  if (!els.updateBanner) return;
+  const shouldShow = Boolean(updateInfo?.hasUpdate && !updateInfo?.dismissed);
+  els.updateBanner.classList.toggle('hidden', !shouldShow);
+  if (shouldShow) {
+    els.updateBannerTitle.textContent = `Nova atualização disponível: v${updateInfo.latestVersion}`;
+    els.updateBannerSub.textContent = `Você usa v${updateInfo.currentVersion}. Baixe o .zip e atualize sem perder seus dados.`;
+  }
+}
+
+function openUpdateModal() {
+  if (!updateInfo?.hasUpdate) return;
+  els.updateModalTitle.textContent = `Atualizar para v${updateInfo.latestVersion}`;
+  if (updateInfo.notes) {
+    els.updateNotesBox.textContent = `Novidades:\n${updateInfo.notes}`;
+    els.updateNotesBox.classList.remove('hidden');
+  } else {
+    els.updateNotesBox.classList.add('hidden');
+  }
+  els.updateModal.classList.remove('hidden');
+}
+
+function closeUpdateModal() {
+  els.updateModal.classList.add('hidden');
+}
+
+function openUpdateDownload(alsoOpenGuide = false) {
+  const targetUrl = updateInfo?.downloadUrl || updateInfo?.releaseUrl;
+  if (!targetUrl) return;
+  window.open(targetUrl, '_blank', 'noopener,noreferrer');
+  if (alsoOpenGuide) {
+    openUpdateModal();
+  }
+}
+
+// ============================================================
+// Modais (Criar/Editar Carta e Recebi Cartas)
+// ============================================================
+
+function populateModalSelects() {
+  els.formTargetLevel.innerHTML = Array.from({ length: 9 }, (_, i) => i + 2)
+    .map((lvl) => `<option value="${lvl}" ${lvl === 10 ? 'selected' : ''}>Nível ${lvl}</option>`)
+    .join('');
+
+  els.formStrategyMode.innerHTML = STRATEGY_MODES.map(
+    (m) => `<option value="${m.id}">${escapeHtml(m.label)}</option>`
+  ).join('');
+}
+
+function openCardModal(cardToEdit = null) {
+  const isEdit = Boolean(cardToEdit);
+  els.cardModalTitle.textContent = isEdit ? `Editar ${cardToEdit.name}` : 'Nova Carta';
+  els.formCardId.value = isEdit ? cardToEdit.id : '';
+  els.formCardName.value = isEdit ? cardToEdit.name : '';
+  els.formCardSeries.value = isEdit ? cardToEdit.series : '';
+  els.formTargetLevel.value = String(isEdit ? cardToEdit.targetLevel : 10);
+  els.formStrategyMode.value = isEdit ? cardToEdit.strategyMode : 'ADAPTIVE';
+
+  els.btnDeleteCard.classList.toggle('hidden', !isEdit);
+  els.formInventorySection.classList.toggle('hidden', isEdit);
+
+  if (!isEdit) {
+    els.formInventoryGrid.innerHTML = Array.from({ length: 10 }, (_, i) => i + 1)
+      .map(
+        (lvl) => `
+        <div class="mini-inv-cell">
+          <span>Nv ${lvl}</span>
+          <input type="number" min="0" max="9999" value="0" data-new-inv="${lvl}" />
+        </div>`
+      )
+      .join('');
+  }
+
+  els.cardModal.classList.remove('hidden');
+  els.formCardName.focus();
+}
+
+function closeCardModal() {
+  els.cardModal.classList.add('hidden');
+}
+
+function openBatchModal(card) {
+  els.batchNote.value = '';
+  els.batchImpactPreview.classList.add('hidden');
+  els.batchGrid.innerHTML = Array.from({ length: Math.min(10, card.targetLevel) }, (_, i) => i + 1)
+    .map(
+      (lvl) => `
+      <div class="mini-inv-cell">
+        <span>+Nv ${lvl}</span>
+        <input type="number" min="0" max="9999" value="0" data-batch-lvl="${lvl}" />
+      </div>`
+    )
+    .join('');
+
+  const updatePreview = () => {
+    const simulatedInv = { ...card.inventory };
+    let totalAdded = 0;
+    els.batchGrid.querySelectorAll('[data-batch-lvl]').forEach((inp) => {
+      const lvl = Number(inp.dataset.batchLvl);
+      const qty = Math.max(0, Math.floor(Number(inp.value) || 0));
+      if (qty > 0) {
+        simulatedInv[lvl] = (simulatedInv[lvl] || 0) + qty;
+        totalAdded += qty;
+      }
+    });
+    if (totalAdded === 0) {
+      els.batchImpactPreview.classList.add('hidden');
+      return;
+    }
+    const beforeSurplus = computeSurplusMetrics(card.inventory, card.targetLevel);
+    const afterSurplus = computeSurplusMetrics(simulatedInv, card.targetLevel);
+    const gainPts = afterSurplus.lowLevelPoints - beforeSurplus.lowLevelPoints;
+    const progressBefore = computeGoalProgress(card.inventory, card.targetLevel);
+    const progressAfter = computeGoalProgress(simulatedInv, card.targetLevel);
+    const l5Gain = progressAfter.ownedAtGoal - progressBefore.ownedAtGoal;
+
+    const unlockMsg =
+      !beforeSurplus.canSafeMergeL1 && afterSurplus.canSafeMergeL1
+        ? ' • Libera fusão segura 1→2!'
+        : !beforeSurplus.canSafeMergeL2 && afterSurplus.canSafeMergeL2
+          ? ' • Libera fusão segura 2→3!'
+          : '';
+
+    els.batchImpactPreview.textContent = `Impacto imediato: +${fmtNum(gainPts + l5Gain, 2)} pts equivalentes de Nv 5${unlockMsg}`;
+    els.batchImpactPreview.classList.remove('hidden');
+  };
+
+  els.batchGrid.querySelectorAll('[data-batch-lvl]').forEach((inp) => {
+    inp.addEventListener('input', updatePreview);
+  });
+
+  els.batchModal.classList.remove('hidden');
+  els.batchGrid.querySelector('input')?.focus();
+}
+
+function closeBatchModal() {
+  els.batchModal.classList.add('hidden');
+}
+
+// ============================================================
+// Ações globais (Undo, Vivaldi URL, Backup)
+// ============================================================
+
+async function handleUndo() {
+  const undone = await store.undo();
+  if (undone) {
+    showToast(`Desfeito: ${undone}`);
+  }
+}
+
+async function copyVivaldiUrl() {
+  const url = getPanelUrl();
+  try {
+    await navigator.clipboard.writeText(url);
+    showToast('URL copiada! No Vivaldi, clique em "+" na barra lateral e cole.');
+  } catch {
+    prompt('Copie esta URL e adicione no Painel Web (+) do Vivaldi:', url);
+  }
+}
+
+function openFullTab() {
+  const url = getPanelUrl();
+  if (typeof chrome !== 'undefined' && chrome.tabs?.create) {
+    chrome.tabs.create({ url });
+  } else {
+    window.open(url, '_blank');
+  }
+}
+
+function exportBackup() {
+  const json = store.exportJson();
+  const blob = new Blob([json], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `cartinhas-planner-backup-${new Date().toISOString().slice(0, 10)}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+  showToast('Backup JSON exportado!');
+}
+
+// ============================================================
+// Inicialização e Event Listeners
+// ============================================================
+
+populateModalSelects();
+
+els.btnThemeToggle.addEventListener('click', () => {
+  const nextTheme = store.state.account?.theme === 'light' ? 'dark' : 'light';
+  store.updateAccount({ theme: nextTheme });
+});
+
+els.btnUndoTop.addEventListener('click', handleUndo);
+els.btnCopyVivaldi.addEventListener('click', copyVivaldiUrl);
+els.btnOpenTab.addEventListener('click', openFullTab);
+els.btnNewCardTop.addEventListener('click', () => openCardModal(null));
+els.btnEditCard.addEventListener('click', () => {
+  const active = store.getActiveCard();
+  if (active) openCardModal(active);
+});
+
+els.activeCardSelect.addEventListener('change', (e) => {
+  store.setActiveCard(e.target.value);
+});
+
+document.querySelectorAll('.tab-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    currentTab = btn.dataset.tab;
+    render(store.state, store.canUndo());
+  });
+});
+
+// Modal Carta
+els.btnCloseCardModal.addEventListener('click', closeCardModal);
+els.btnCancelCardModal.addEventListener('click', closeCardModal);
+els.cardModal.addEventListener('click', (e) => {
+  if (e.target === els.cardModal) closeCardModal();
+});
+
+els.cardForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const id = els.formCardId.value;
+  const name = els.formCardName.value.trim();
+  if (!name) return;
+
+  const payload = {
+    name,
+    series: els.formCardSeries.value.trim(),
+    targetLevel: Number(els.formTargetLevel.value),
+    strategyMode: els.formStrategyMode.value
+  };
+
+  if (id) {
+    await store.updateCardMeta(id, payload);
+    showToast(`Carta "${name}" atualizada.`);
+  } else {
+    const inventory = {};
+    els.formInventoryGrid.querySelectorAll('[data-new-inv]').forEach((inp) => {
+      inventory[Number(inp.dataset.newInv)] = Math.max(0, Math.floor(Number(inp.value) || 0));
+    });
+    await store.createCard({ ...payload, inventory });
+    showToast(`Carta "${name}" criada!`);
+  }
+  closeCardModal();
+});
+
+els.btnDeleteCard.addEventListener('click', async () => {
+  const id = els.formCardId.value;
+  if (!id) return;
+  if (confirm('Remover esta carta e o histórico local dela?')) {
+    await store.deleteCard(id);
+    closeCardModal();
+    showToast('Carta removida.');
+  }
+});
+
+// Modal Batch
+els.btnCloseBatchModal.addEventListener('click', closeBatchModal);
+els.btnCancelBatchModal.addEventListener('click', closeBatchModal);
+els.batchModal.addEventListener('click', (e) => {
+  if (e.target === els.batchModal) closeBatchModal();
+});
+
+els.batchForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const active = store.getActiveCard();
+  if (!active) return;
+
+  const additions = {};
+  els.batchGrid.querySelectorAll('[data-batch-lvl]').forEach((inp) => {
+    const qty = Math.max(0, Math.floor(Number(inp.value) || 0));
+    if (qty > 0) additions[Number(inp.dataset.batchLvl)] = qty;
+  });
+
+  if (Object.keys(additions).length === 0) {
+    showToast('Informe pelo menos 1 carta recebida.');
+    return;
+  }
+
+  await store.addBatchCopies(active.id, additions, els.batchNote.value.trim() || 'Troca / Drop');
+  closeBatchModal();
+  showToast('Cópias adicionadas e prazo recalculado!');
+});
+
+// Importar JSON
+els.importFileInput.addEventListener('change', async (e) => {
+  const file = e.target.files?.[0];
+  e.target.value = '';
+  if (!file) return;
+  try {
+    const text = await file.text();
+    await store.importJson(text);
+    showToast('Backup importado com sucesso!');
+  } catch (err) {
+    showToast(err.message || 'Erro ao importar JSON.');
+  }
+});
+
+// Atalho Ctrl+Z para Desfazer quando não estiver digitando em um input
+document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+    const tag = document.activeElement?.tagName;
+    if (tag !== 'INPUT' && tag !== 'TEXTAREA' && store.canUndo()) {
+      e.preventDefault();
+      handleUndo();
+    }
+  }
+});
+
+// Banner & Modal de Atualização
+els.btnDownloadUpdate.addEventListener('click', () => openUpdateDownload(true));
+els.btnHowToUpdate.addEventListener('click', openUpdateModal);
+els.btnDismissUpdate.addEventListener('click', async () => {
+  if (updateInfo?.latestVersion) {
+    await dismissUpdateVersion(updateInfo.latestVersion);
+    updateInfo = { ...updateInfo, dismissed: true };
+    renderUpdateBanner();
+  }
+});
+els.btnCloseUpdateModal.addEventListener('click', closeUpdateModal);
+els.btnCloseUpdateModalFooter.addEventListener('click', closeUpdateModal);
+els.updateModal.addEventListener('click', (e) => {
+  if (e.target === els.updateModal) closeUpdateModal();
+});
+els.btnOpenReleasePage.addEventListener('click', () => {
+  if (updateInfo?.releaseUrl) window.open(updateInfo.releaseUrl, '_blank', 'noopener,noreferrer');
+});
+els.btnModalDownloadUpdate.addEventListener('click', () => openUpdateDownload(false));
+
+store.subscribe(render);
+store.init().then(async () => {
+  updateInfo = await checkForUpdates({ force: false });
+  renderUpdateBanner();
+  if (currentTab === 'economy') {
+    render(store.state, store.canUndo());
+  }
+});

@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cartinhas Planner</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Cabeçalho fixo -->
+    <header class="topbar">
+      <div class="brand">
+        <img src="icons/icon48.png" alt="Logo" class="brand-icon" />
+        <div class="brand-text">
+          <div class="brand-title-row">
+            <h1>Cartinhas Planner</h1>
+            <span class="pill-safe" title="Extensão 100% manual e isolada: zero acesso ou leitura do cartinha.net">100% Manual</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button id="btnThemeToggle" class="icon-btn" title="Alternar modo claro/escuro" aria-label="Alternar tema">☀</button>
+        <button id="btnUndoTop" class="icon-btn" title="Desfazer última ação" disabled>↶</button>
+        <button id="btnCopyVivaldi" class="icon-btn" title="Copiar URL para fixar no Painel Web do Vivaldi">📌</button>
+        <button id="btnOpenTab" class="icon-btn" title="Abrir em aba inteira">🗖</button>
+      </div>
+    </header>
+
+    <!-- Banner de nova atualização (exibido somente quando há versão mais nova no GitHub Releases) -->
+    <section id="updateBanner" class="update-banner hidden" role="region" aria-label="Atualização disponível">
+      <div class="update-banner-text">
+        <strong id="updateBannerTitle">Nova atualização disponível</strong>
+        <span id="updateBannerSub" class="muted-text">Baixe o pacote mais recente e atualize em 2 cliques.</span>
+      </div>
+      <div class="update-banner-actions">
+        <button id="btnDownloadUpdate" class="btn-success btn-sm">Baixar (.zip)</button>
+        <button id="btnHowToUpdate" class="btn-ghost btn-sm">Como atualizar</button>
+        <button id="btnDismissUpdate" class="icon-btn" title="Ocultar aviso desta versão" aria-label="Fechar aviso">✕</button>
+      </div>
+    </section>
+
+    <!-- Seletor da carta ativa -->
+    <section id="cardBar" class="card-bar hidden">
+      <div class="card-select-wrap">
+        <select id="activeCardSelect" aria-label="Carta ativa"></select>
+        <button id="btnEditCard" class="btn-ghost btn-sm" title="Editar carta ativa">✎</button>
+      </div>
+      <button id="btnNewCardTop" class="btn-primary btn-sm">+ Nova Carta</button>
+    </section>
+
+    <!-- Navegação por abas -->
+    <nav id="tabsNav" class="tabs hidden" role="tablist">
+      <button class="tab-btn active" data-tab="now" role="tab">Agora</button>
+      <button class="tab-btn" data-tab="strategy" role="tab">Estratégia</button>
+      <button class="tab-btn" data-tab="economy" role="tab">Economia & Histórico</button>
+    </nav>
+
+    <!-- Conteúdo principal -->
+    <main id="mainContent" class="main-content"></main>
+
+    <!-- Toast de feedback -->
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  </div>
+
+  <!-- Modal: Criar / Editar Carta -->
+  <div id="cardModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="cardModalTitle">Nova Carta</h2>
+        <button id="btnCloseCardModal" class="icon-btn" aria-label="Fechar">✕</button>
+      </div>
+      <form id="cardForm" class="modal-body">
+        <input type="hidden" id="formCardId" />
+        <div class="form-row">
+          <label for="formCardName">Nome da Carta *</label>
+          <input id="formCardName" type="text" placeholder="Ex.: Claire Aoki" required maxlength="60" />
+        </div>
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label for="formCardSeries">Obra / Série (opcional)</label>
+            <input id="formCardSeries" type="text" placeholder="Ex.: Gleipnir" maxlength="60" />
+          </div>
+          <div class="form-row">
+            <label for="formTargetLevel">Nível Alvo *</label>
+            <select id="formTargetLevel"></select>
+          </div>
+        </div>
+        <div class="form-row">
+          <label for="formStrategyMode">Estratégia</label>
+          <select id="formStrategyMode"></select>
+        </div>
+
+        <div id="formInventorySection" class="form-row">
+          <label>Estoque Inicial por Nível (opcional — pode ajustar depois)</label>
+          <div id="formInventoryGrid" class="mini-inv-grid"></div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" id="btnDeleteCard" class="btn-danger btn-sm hidden">Excluir Carta</button>
+          <div class="spacer"></div>
+          <button type="button" id="btnCancelCardModal" class="btn-ghost">Cancelar</button>
+          <button type="submit" class="btn-primary">Salvar Carta</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Recebi Cartas (Troca / Drop) -->
+  <div id="batchModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>+ Recebi Cartas (Troca / Drop)</h2>
+        <button id="btnCloseBatchModal" class="icon-btn" aria-label="Fechar">✕</button>
+      </div>
+      <form id="batchForm" class="modal-body">
+        <p class="muted-text">Informe quantas cópias novas você ganhou ou trocou para atualizar o prazo automaticamente.</p>
+        <div id="batchGrid" class="mini-inv-grid"></div>
+        <div class="form-row">
+          <label for="batchNote">Observação (opcional)</label>
+          <input id="batchNote" type="text" placeholder="Ex.: Trocas de hoje" maxlength="50" />
+        </div>
+        <div id="batchImpactPreview" class="impact-preview hidden"></div>
+        <div class="modal-footer">
+          <div class="spacer"></div>
+          <button type="button" id="btnCancelBatchModal" class="btn-ghost">Cancelar</button>
+          <button type="submit" class="btn-success">Adicionar ao Estoque</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Como Atualizar -->
+  <div id="updateModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="updateModalTitle">Como atualizar a extensão</h2>
+        <button id="btnCloseUpdateModal" class="icon-btn" aria-label="Fechar">✕</button>
+      </div>
+      <div class="modal-body">
+        <ol class="update-steps">
+          <li>Clique em <strong>Baixar atualização (.zip)</strong> abaixo.</li>
+          <li>Extraia o conteúdo do <code>.zip</code> <strong>por cima da pasta</strong> onde a extensão está salva (substituindo os arquivos).</li>
+          <li>Abra <code>vivaldi://extensions</code> e clique no ícone <strong>↻ (Atualizar)</strong> no cartão do <strong>Cartinhas Planner</strong>.</li>
+        </ol>
+        <div class="compliance-box" style="margin:10px 0;">
+          <strong>Seus dados ficam intactos:</strong> suas cartas, inventário, saldo e histórico são mantidos normalmente após atualizar.
+        </div>
+        <div id="updateNotesBox" class="callout-info hidden" style="margin-bottom:10px;white-space:pre-line;"></div>
+        <div class="modal-footer">
+          <button type="button" id="btnOpenReleasePage" class="btn-ghost btn-sm">Ver Release</button>
+          <div class="spacer"></div>
+          <button type="button" id="btnCloseUpdateModalFooter" class="btn-ghost">Fechar</button>
+          <button type="button" id="btnModalDownloadUpdate" class="btn-success">Baixar (.zip)</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Input oculto para importar JSON -->
+  <input id="importFileInput" type="file" accept="application/json" class="hidden" />
+
+  <script type="module" src="src/ui/app.js"></script>
+</body>
+</html>

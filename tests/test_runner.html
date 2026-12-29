@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <title>Cartinhas Planner — Test Suite</title>
+  <style>
+    body { font-family: Consolas, monospace; background: #0f172a; color: #e2e8f0; padding: 20px; }
+    .pass { color: #34d399; }
+    .fail { color: #f87171; font-weight: bold; }
+    pre { white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <h1>Cartinhas Planner — Automated Verification</h1>
+  <pre id="out">Running tests...</pre>
+  <script type="module">
+    import { createClaireAokiTemplate } from '../src/engine/constants.js';
+    import {
+      solvePolicyMetrics,
+      computeGoalProgress,
+      computeSurplusMetrics,
+      computeFrontier,
+      evaluatePolicy,
+      interpolateDaysForExtraBudget
+    } from '../src/engine/markov.js';
+    import { runMonteCarlo, probabilityWithinBudget } from '../src/engine/montecarlo.js';
+    import { getNextAction } from '../src/engine/advisor.js';
+    import { PlannerStore } from '../src/state/store.js';
+    import { compareSemver, normalizeVersion, checkForUpdates } from '../src/updater/updater.js';
+
+    const logs = [];
+    let passed = 0;
+    let failed = 0;
+
+    function assert(name, cond, detail = '') {
+      if (cond) {
+        passed++;
+        logs.push(`[PASS] ${name}${detail ? ' — ' + detail : ''}`);
+      } else {
+        failed++;
+        logs.push(`[FAIL] ${name}${detail ? ' — ' + detail : ''}`);
+      }
+    }
+
+    function approx(actual, expected, tol) {
+      return Math.abs(actual - expected) <= tol;
+    }
+
+    try {
+      // 1. Validar sobrevivência exata sob SSSS contra o PDF
+      const ssss = solvePolicyMetrics('SSSS', 10);
+      assert('SSSS survival L1 = 63.84%', approx(ssss.surv[1] * 100, 63.84, 0.03), `${(ssss.surv[1]*100).toFixed(2)}%`);
+      assert('SSSS survival L2 = 72.75%', approx(ssss.surv[2] * 100, 72.75, 0.03), `${(ssss.surv[2]*100).toFixed(2)}%`);
+      assert('SSSS survival L3 = 77.24%', approx(ssss.surv[3] * 100, 77.24, 0.03), `${(ssss.surv[3]*100).toFixed(2)}%`);
+      assert('SSSS survival L4 = 81.99%', approx(ssss.surv[4] * 100, 81.99, 0.03), `${(ssss.surv[4]*100).toFixed(2)}%`);
+
+      // 2. Validar poder do estoque inicial da Claire Aoki (1 L7, 7 L3, 18 L2, 1 L1 -> meta 28 L5 adicionais)
+      const claire = createClaireAokiTemplate();
+      const prog = computeGoalProgress(claire.inventory, 10);
+      assert('Claire goal remaining = 28 L5', prog.remainingNeeded === 28 && prog.ownedAtGoal === 4 && prog.totalNeeded === 32);
+
+      const surplus = computeSurplusMetrics(claire.inventory, 10);
+      assert('Claire initial stock yield = 19.14 L5', approx(surplus.lowLevelPoints, 19.14, 0.03), `${surplus.lowLevelPoints.toFixed(2)}`);
+      assert('Claire safe merge L1 threshold = 31.5', approx(surplus.thresholdL1Remaining, 31.5, 0.05), `${surplus.thresholdL1Remaining.toFixed(2)}`);
+      assert('Claire safe merge L2 threshold = 32.5', approx(surplus.thresholdL2Remaining, 32.5, 0.05), `${surplus.thresholdL2Remaining.toFixed(2)}`);
+
+      // 3. Validar Fronteira Ótima analítica contra a tabela do PDF
+      const frontier = computeFrontier(claire.inventory, 10, 6, 0);
+      const byCode = Object.fromEntries(frontier.map((r) => [r.code, r]));
+
+      assert('SSSS extraL1 ~ 13.9', approx(byCode.SSSS.extraL1, 13.9, 0.2), `${byCode.SSSS.extraL1.toFixed(2)}`);
+      assert('SSSS successes ~ 153.4', approx(byCode.SSSS.expectedSuccesses, 153.4, 1.5), `${byCode.SSSS.expectedSuccesses.toFixed(1)}`);
+      assert('SSSS selinhos ~ 197k', approx(byCode.SSSS.expectedSelinhos / 1000, 197, 3), `${(byCode.SSSS.expectedSelinhos/1000).toFixed(1)}k`);
+
+      assert('MSSS extraL1 ~ 35.0', approx(byCode.MSSS.extraL1, 35.0, 0.6), `${byCode.MSSS.extraL1.toFixed(2)}`);
+      assert('MSSS successes ~ 130.3', approx(byCode.MSSS.expectedSuccesses, 130.3, 2.0), `${byCode.MSSS.expectedSuccesses.toFixed(1)}`);
+
+      assert('MMSS extraL1 ~ 121.4', approx(byCode.MMSS.extraL1, 121.4, 1.2), `${byCode.MMSS.extraL1.toFixed(2)}`);
+      assert('MMSS successes ~ 80.8', approx(byCode.MMSS.expectedSuccesses, 80.8, 1.5), `${byCode.MMSS.expectedSuccesses.toFixed(1)}`);
+
+      assert('MMSM extraL1 ~ 204.8', approx(byCode.MMSM.extraL1, 204.8, 1.5), `${byCode.MMSM.extraL1.toFixed(2)}`);
+      assert('MMSM successes ~ 53.5', approx(byCode.MMSM.expectedSuccesses, 53.5, 1.5), `${byCode.MMSM.expectedSuccesses.toFixed(1)}`);
+
+      assert('MMMM extraL1 = 383.0 and 0 days', approx(byCode.MMMM.extraL1, 383.0, 0.1) && byCode.MMMM.expectedDays === 0, `${byCode.MMMM.extraL1.toFixed(1)}`);
+
+      // 4. Validar Monte Carlo determinístico (seed fixa, 2000 runs)
+      const mc = runMonteCarlo({
+        inventory: claire.inventory,
+        targetLevel: 10,
+        policyCode: 'SSSS',
+        dailyLimit: 6,
+        upgradesUsedToday: 0,
+        iterations: 2000,
+        seed: 42
+      });
+      assert('MC SSSS mean extraL1 ~ 13.9', approx(mc.extraL1.mean, 13.9, 0.8), `${mc.extraL1.mean.toFixed(2)}`);
+      assert('MC SSSS mean days ~ 26.1', approx(mc.days.mean, 26.1, 1.0), `${mc.days.mean.toFixed(2)} (P10=${mc.days.p10}, P90=${mc.days.p90})`);
+      const p20 = probabilityWithinBudget(mc.extrasSorted, 20);
+      assert('MC SSSS P(extras <= 20) ~ 92%', p20 >= 86 && p20 <= 97, `${p20.toFixed(1)}%`);
+
+      // 5. Validar Recomendador Passo a Passo (Advisor)
+      const acc = { dailyLimit: 6, upgradesUsedToday: 0, selinhos: 5100, trackSelinhos: true };
+      const act1 = getNextAction(claire, acc);
+      assert('Advisor Claire inicial recomenda Roletar Nv 3 (top-down)', act1.type === 'ROLL' && act1.level === 3, `${act1.type} L${act1.level}`);
+
+      // Com +25 cópias L1 extras (19.14 + 25*0.6384 = 35.1 >= 31.5), deve liberar fusão segura 1->2
+      const richClaire = { ...claire, inventory: { ...claire.inventory, 1: 26 } };
+      const act2 = getNextAction(richClaire, acc);
+      assert('Advisor libera fusão segura 1->2 quando Pontos >= 31.5', act2.type === 'MERGE' && act2.level === 1, `${act2.type} L${act2.level}`);
+
+      // Com 2x Nv 5, deve priorizar fusão gratuita 5->6 mesmo com limite diário atingido (6/6)
+      const highClaire = { ...claire, inventory: { ...claire.inventory, 5: 2 } };
+      const act3 = getNextAction(highClaire, { ...acc, upgradesUsedToday: 6 });
+      assert('Advisor prioriza fusão gratuita L5->L6 mesmo em 6/6', act3.type === 'MERGE' && act3.level === 5, `${act3.type} L${act3.level}`);
+
+      // Em 6/6 sem fusões livres, retorna DAILY_LIMIT
+      const act4 = getNextAction(claire, { ...acc, upgradesUsedToday: 6 });
+      assert('Advisor detecta limite diário 6/6', act4.type === 'DAILY_LIMIT', act4.type);
+
+      // 6. Validar PlannerStore (criar carta, roletar +1, fundir, desfazer)
+      const store = new PlannerStore();
+      await store.init();
+      const id = await store.importClaireTemplate();
+      const beforeL3 = store.getActiveCard().inventory[3];
+      await store.recordRollOutcome(id, 3, 'plus1');
+      assert('Store recordRollOutcome +1 move L3->L4 e incrementa upgrade', store.getActiveCard().inventory[3] === beforeL3 - 1 && store.getActiveCard().inventory[4] === 1 && store.state.account.upgradesUsedToday === 1);
+      await store.undo();
+      assert('Store undo restaura inventário e upgrades', store.getActiveCard().inventory[3] === beforeL3 && store.getActiveCard().inventory[4] === 0 && store.state.account.upgradesUsedToday === 0);
+
+      // 7. Validar Updater (SemVer + estado não configurado seguro)
+      assert('Updater compareSemver v1.1.0 > 1.0.0', compareSemver('v1.1.0', '1.0.0') > 0);
+      assert('Updater compareSemver 1.0.0 == v1.0.0', compareSemver('1.0.0', 'v1.0.0') === 0);
+      assert('Updater compareSemver 1.0.9 < 1.0.10', compareSemver('1.0.9', '1.0.10') < 0);
+      assert('Updater normalizeVersion strips v prefix', normalizeVersion('v2.3.4-beta') === '2.3.4');
+      const unconf = await checkForUpdates({ force: true, repoOverride: '' });
+      assert('Updater sem repo configurado retorna unconfigured sem erro', unconf.status === 'unconfigured' && !unconf.hasUpdate);
+
+      // Limpa localStorage de teste
+      localStorage.removeItem('cartinhas_planner_state_v1');
+    } catch (err) {
+      failed++;
+      logs.push(`[ERROR] ${err.stack || err.message}`);
+    }
+
+    const summary = `\nRESULT: ${passed} passed, ${failed} failed`;
+    document.getElementById('out').textContent = logs.join('\n') + summary;
+    document.title = failed === 0 ? `TESTS_PASS_${passed}` : `TESTS_FAIL_${failed}`;
+  </script>
+</body>
+</html>
