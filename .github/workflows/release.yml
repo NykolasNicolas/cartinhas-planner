@@ -61,14 +61,9 @@ jobs:
 
             1. Role até **Assets** abaixo e clique em **`${{ env.zip_name }}`** para baixar.
             2. **Extraia o `.zip`** em uma pasta fixa no seu computador (por exemplo, `Documentos/cartinhas-planner`). *Não apague essa pasta depois de instalar.*
-            3. Abra a página de **Gerenciar extensões** do seu navegador:
-               - **Vivaldi:** `vivaldi://extensions`
-               - **Chrome:** `chrome://extensions`
-               - **Edge:** `edge://extensions`
-               - **Brave:** `brave://extensions`
+            3. Abra a página de **Gerenciar extensões** do seu navegador.
             4. Ative o **Modo do desenvolvedor** (chave no canto superior direito).
             5. Clique em **Carregar sem compactação** (*Load unpacked*) e selecione a pasta onde você extraiu os arquivos (a pasta que contém o `manifest.json`).
-            6. *(Dica para Vivaldi)* Clique no ícone da extensão, use o botão **📌** no topo direito para copiar a URL interna e cole no botão **`+` (Painel Web)** da barra lateral do Vivaldi para deixar o planejador fixo ao lado do jogo!
 
             ---
 
@@ -76,7 +71,7 @@ jobs:
 
             1. Baixe o novo arquivo **`${{ env.zip_name }}`** em **Assets** abaixo.
             2. Extraia o conteúdo **por cima da mesma pasta** da extensão, substituindo os arquivos antigos.
-            3. Abra **Gerenciar extensões** (`vivaldi://extensions` ou `chrome://extensions`) e clique no ícone **↻ (Atualizar)** no cartão do **Cartinhas Planner**.
+            3. Abra **Gerenciar extensões** no seu navegador e clique no ícone **↻ (Atualizar)** no cartão do **Cartinhas Planner**.
 
             > **Seus dados não são perdidos:** cartas, inventário, saldo e histórico continuam salvos normalmente após a atualização.
 
