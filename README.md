@@ -4,15 +4,15 @@ Planejador 100% manual e isolado para otimizar upgrades e fusões de cartas do c
 
 ## Instalação (Vivaldi / Chrome / Edge / Brave)
 
-1. Baixe o arquivo `.zip` mais recente em **Releases** e extraia em um local fixo (ex.: `Documentos` — será criada a pasta `cartinhas-planner`).
+1. Baixe o arquivo `.zip` mais recente em **Releases** e extraia para uma pasta fixa no seu computador (ex.: `Documentos/cartinhas-planner`).
 2. Abra **Gerenciar extensões** no seu navegador.
 3. Ative o **Modo do desenvolvedor**.
-4. Clique em **Carregar sem compactação** e selecione a pasta `cartinhas-planner`.
+4. Clique em **Carregar sem compactação** e selecione a pasta onde você extraiu os arquivos (a que contém o `manifest.json`).
 
 ## Como Atualizar Quando Aparecer o Aviso
 
 1. Clique em **Baixar (.zip)** no aviso dentro da extensão.
-2. Extraia o `.zip` no mesmo local onde fica a pasta `cartinhas-planner` e confirme **Substituir os arquivos**.
+2. Extraia (ou copie) os arquivos de dentro do `.zip` **para dentro da mesma pasta onde sua extensão já está salva**, escolhendo **Substituir os arquivos no destino**.
 3. Abra **Gerenciar extensões** e clique no ícone **↻ (Atualizar)** no cartão da extensão.
    *(Seus dados, cartas e histórico salvos continuam intactos!)*
 
