@@ -22,8 +22,8 @@ function todayKey() {
   return `${y}-${m}-${day}`;
 }
 
-function generateId() {
-  return 'card_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
+function generateId(prefix = 'card') {
+  return `${prefix}_` + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
 }
 
 function emptyStats() {
@@ -92,9 +92,36 @@ function buildCardObject(input = {}) {
   };
 }
 
+function buildObraObject(input = {}, validCardIds = null) {
+  const now = Date.now();
+  const targetLevel = Math.max(2, Math.min(10, Math.floor(Number(input.targetLevel) || 10)));
+  let cardIds = Array.isArray(input.cardIds) ? [...new Set(input.cardIds.filter(Boolean))] : [];
+  if (validCardIds) {
+    cardIds = cardIds.filter((id) => validCardIds.has(id));
+  }
+  const mode = input.mode === 'FASTEST_ALL' ? 'FASTEST_ALL' : 'FOCUS_ONE';
+  let focusCardId = input.focusCardId || null;
+  if (focusCardId && !cardIds.includes(focusCardId)) {
+    focusCardId = cardIds[0] || null;
+  } else if (!focusCardId && cardIds.length > 0) {
+    focusCardId = cardIds[0];
+  }
+  return {
+    id: input.id || generateId('obra'),
+    name: String(input.name || 'Nova Obra').trim() || 'Nova Obra',
+    targetLevel,
+    mode,
+    strategyMode: input.strategyMode || 'ADAPTIVE',
+    cardIds,
+    focusCardId,
+    createdAt: input.createdAt || now
+  };
+}
+
 export function createDefaultState() {
   return {
-    version: 1,
+    version: 2,
+    viewMode: 'card',
     account: {
       dailyLimit: DEFAULT_DAILY_LIMIT,
       upgradesUsedToday: 0,
@@ -104,10 +131,13 @@ export function createDefaultState() {
       windowsPerDay: DEFAULT_WINDOWS_PER_DAY,
       trackSelinhos: true,
       theme: 'dark',
+      rosterPinned: false,
       wildcards: { 1: 0, 2: 0, 3: 0, 4: 0 }
     },
     cards: [],
-    activeCardId: null
+    activeCardId: null,
+    obras: [],
+    activeObraId: null
   };
 }
 
@@ -125,6 +155,7 @@ function normalizeState(raw) {
     windowsPerDay: Math.max(1, Math.min(24, Math.floor(Number(acc.windowsPerDay) || DEFAULT_WINDOWS_PER_DAY))),
     trackSelinhos: acc.trackSelinhos !== false,
     theme: acc.theme === 'light' ? 'light' : 'dark',
+    rosterPinned: Boolean(acc.rosterPinned),
     wildcards: {
       1: Math.max(0, Math.floor(Number(acc.wildcards?.[1]) || 0)),
       2: Math.max(0, Math.floor(Number(acc.wildcards?.[2]) || 0)),
@@ -134,14 +165,32 @@ function normalizeState(raw) {
   };
 
   const cards = Array.isArray(raw.cards) ? raw.cards.map(buildCardObject) : [];
-  let activeCardId = raw.activeCardId || null;
-  if (activeCardId && !cards.some((c) => c.id === activeCardId)) {
-    activeCardId = cards[0]?.id || null;
-  } else if (!activeCardId && cards.length > 0) {
-    activeCardId = cards[0].id;
+  const validIds = new Set(cards.map((c) => c.id));
+
+  const obras = Array.isArray(raw.obras) ? raw.obras.map((o) => buildObraObject(o, validIds)) : [];
+  let activeObraId = raw.activeObraId || null;
+  if (activeObraId && !obras.some((o) => o.id === activeObraId)) {
+    activeObraId = obras[0]?.id || null;
+  } else if (!activeObraId && obras.length > 0) {
+    activeObraId = obras[0].id;
   }
 
-  return { version: 1, account, cards, activeCardId };
+  // Separação limpa: no modo Carta, activeCardId aponta apenas para cartas solo (fora de obras)
+  const inAnyObra = new Set();
+  for (const o of obras) {
+    for (const cid of o.cardIds) inAnyObra.add(cid);
+  }
+  const soloCards = cards.filter((c) => !inAnyObra.has(c.id));
+  let activeCardId = raw.activeCardId || null;
+  if (activeCardId && (!validIds.has(activeCardId) || inAnyObra.has(activeCardId))) {
+    activeCardId = soloCards[0]?.id || null;
+  } else if (!activeCardId && soloCards.length > 0) {
+    activeCardId = soloCards[0].id;
+  }
+
+  const viewMode = raw.viewMode === 'obra' ? 'obra' : 'card';
+
+  return { version: 2, viewMode, account, cards, activeCardId, obras, activeObraId };
 }
 
 function deepClone(obj) {
@@ -222,9 +271,250 @@ export class PlannerStore {
     return this.undoStack.length > 0;
   }
 
+  getStandaloneCards() {
+    const inAnyObra = new Set();
+    for (const o of this.state.obras || []) {
+      for (const cid of o.cardIds || []) inAnyObra.add(cid);
+    }
+    return this.state.cards.filter((c) => !inAnyObra.has(c.id));
+  }
+
   getActiveCard() {
-    if (!this.state.activeCardId) return null;
-    return this.state.cards.find((c) => c.id === this.state.activeCardId) || null;
+    const solos = this.getStandaloneCards();
+    if (!solos.length) return null;
+    if (this.state.activeCardId) {
+      const found = solos.find((c) => c.id === this.state.activeCardId);
+      if (found) return found;
+    }
+    return solos[0];
+  }
+
+  getActiveObra() {
+    if (!this.state.activeObraId) return null;
+    return this.state.obras.find((o) => o.id === this.state.activeObraId) || null;
+  }
+
+  getObraCards(obraId) {
+    const obra = this.state.obras.find((o) => o.id === obraId);
+    if (!obra) return [];
+    const byId = new Map(this.state.cards.map((c) => [c.id, c]));
+    return obra.cardIds.map((id) => byId.get(id)).filter(Boolean);
+  }
+
+  async setViewMode(mode) {
+    await this._commit((st) => {
+      st.viewMode = mode === 'obra' ? 'obra' : 'card';
+    });
+  }
+
+  async setActiveObra(obraId) {
+    await this._commit((st) => {
+      if (st.obras.some((o) => o.id === obraId)) {
+        st.activeObraId = obraId;
+      }
+    });
+  }
+
+  async createObra({ name, targetLevel = 10, mode = 'FOCUS_ONE', strategyMode = 'ADAPTIVE', newCardNames = [], existingCardIds = [] }) {
+    let createdId = null;
+    await this._commit((st) => {
+      const cleanName = String(name || 'Nova Obra').trim() || 'Nova Obra';
+      const tgt = Math.max(2, Math.min(10, Math.floor(Number(targetLevel) || 10)));
+      const cardIds = [];
+
+      // Vincula cartas já cadastradas selecionadas
+      for (const cid of existingCardIds || []) {
+        const existing = st.cards.find((c) => c.id === cid);
+        if (existing) {
+          if (!existing.series) existing.series = cleanName;
+          if (!cardIds.includes(existing.id)) cardIds.push(existing.id);
+        }
+      }
+
+      // Cria novas cartas em lote (1 por nome)
+      for (const rawName of newCardNames || []) {
+        const cname = String(rawName || '').trim();
+        if (!cname) continue;
+        const card = buildCardObject({
+          name: cname,
+          series: cleanName,
+          targetLevel: tgt,
+          strategyMode: strategyMode || 'ADAPTIVE'
+        });
+        st.cards.push(card);
+        cardIds.push(card.id);
+      }
+
+      const obra = buildObraObject({
+        name: cleanName,
+        targetLevel: tgt,
+        mode,
+        strategyMode,
+        cardIds,
+        focusCardId: cardIds[0] || null
+      });
+      createdId = obra.id;
+      st.obras.unshift(obra);
+      st.activeObraId = obra.id;
+      st.viewMode = 'obra';
+      if (!st.activeCardId && cardIds[0]) {
+        st.activeCardId = cardIds[0];
+      }
+    }, `Criar obra ${name || ''}`);
+    return createdId;
+  }
+
+  async updateObra(obraId, patch) {
+    await this._commit((st) => {
+      const obra = st.obras.find((o) => o.id === obraId);
+      if (!obra) return;
+      if (patch.name !== undefined) obra.name = String(patch.name).trim() || obra.name;
+      if (patch.targetLevel !== undefined) {
+        const tgt = Math.max(2, Math.min(10, Math.floor(Number(patch.targetLevel) || 10)));
+        obra.targetLevel = tgt;
+        if (patch.applyTargetToCards) {
+          for (const cid of obra.cardIds) {
+            const c = st.cards.find((x) => x.id === cid);
+            if (c) {
+              c.targetLevel = tgt;
+              c.completedAt = c.inventory[tgt] >= 1 ? (c.completedAt || Date.now()) : null;
+            }
+          }
+        }
+      }
+      if (patch.mode !== undefined) {
+        obra.mode = patch.mode === 'FASTEST_ALL' ? 'FASTEST_ALL' : 'FOCUS_ONE';
+      }
+      if (patch.strategyMode !== undefined) {
+        obra.strategyMode = patch.strategyMode;
+        if (patch.applyStrategyToCards) {
+          for (const cid of obra.cardIds) {
+            const c = st.cards.find((x) => x.id === cid);
+            if (c) c.strategyMode = patch.strategyMode;
+          }
+        }
+      }
+      if (patch.focusCardId !== undefined) {
+        obra.focusCardId = obra.cardIds.includes(patch.focusCardId) ? patch.focusCardId : (obra.cardIds[0] || null);
+      }
+    }, 'Atualizar obra');
+  }
+
+  async addCardsToObra(obraId, { newCardNames = [], existingCardIds = [] }) {
+    await this._commit((st) => {
+      const obra = st.obras.find((o) => o.id === obraId);
+      if (!obra) return;
+      for (const cid of existingCardIds || []) {
+        const existing = st.cards.find((c) => c.id === cid);
+        if (existing && !obra.cardIds.includes(existing.id)) {
+          if (!existing.series) existing.series = obra.name;
+          obra.cardIds.push(existing.id);
+        }
+      }
+      for (const rawName of newCardNames || []) {
+        const cname = String(rawName || '').trim();
+        if (!cname) continue;
+        const card = buildCardObject({
+          name: cname,
+          series: obra.name,
+          targetLevel: obra.targetLevel,
+          strategyMode: obra.strategyMode
+        });
+        st.cards.push(card);
+        obra.cardIds.push(card.id);
+      }
+      if (!obra.focusCardId && obra.cardIds.length > 0) {
+        obra.focusCardId = obra.cardIds[0];
+      }
+    }, 'Adicionar personagens na obra');
+  }
+
+  async removeCardFromObra(obraId, cardId, deleteCardToo = false) {
+    await this._commit((st) => {
+      const obra = st.obras.find((o) => o.id === obraId);
+      if (obra) {
+        obra.cardIds = obra.cardIds.filter((id) => id !== cardId);
+        if (obra.focusCardId === cardId) {
+          obra.focusCardId = obra.cardIds[0] || null;
+        }
+      }
+      if (deleteCardToo) {
+        st.cards = st.cards.filter((c) => c.id !== cardId);
+        for (const o of st.obras) {
+          o.cardIds = o.cardIds.filter((id) => id !== cardId);
+          if (o.focusCardId === cardId) o.focusCardId = o.cardIds[0] || null;
+        }
+        if (st.activeCardId === cardId) {
+          st.activeCardId = st.cards[0]?.id || null;
+        }
+      }
+    }, 'Remover personagem da obra');
+  }
+
+  async reorderObraCard(obraId, cardId, direction) {
+    await this._commit((st) => {
+      const obra = st.obras.find((o) => o.id === obraId);
+      if (!obra) return;
+      const idx = obra.cardIds.indexOf(cardId);
+      if (idx === -1) return;
+      const targetIdx = idx + (direction < 0 ? -1 : 1);
+      if (targetIdx < 0 || targetIdx >= obra.cardIds.length) return;
+      [obra.cardIds[idx], obra.cardIds[targetIdx]] = [obra.cardIds[targetIdx], obra.cardIds[idx]];
+    });
+  }
+
+  async moveObraCardToIndex(obraId, cardId, targetIndex) {
+    await this._commit((st) => {
+      const obra = st.obras.find((o) => o.id === obraId);
+      if (!obra) return;
+      const fromIdx = obra.cardIds.indexOf(cardId);
+      if (fromIdx === -1) return;
+      const clamped = Math.max(0, Math.min(obra.cardIds.length - 1, Math.floor(targetIndex)));
+      if (fromIdx === clamped) return;
+      const [moved] = obra.cardIds.splice(fromIdx, 1);
+      obra.cardIds.splice(clamped, 0, moved);
+    }, 'Reordenar personagens da obra');
+  }
+
+  async applyRecommendedObraOrder(obraId, orderedCardIds) {
+    await this._commit((st) => {
+      const obra = st.obras.find((o) => o.id === obraId);
+      if (!obra || !Array.isArray(orderedCardIds)) return;
+      const validSet = new Set(obra.cardIds);
+      const nextOrder = orderedCardIds.filter((id) => validSet.has(id));
+      for (const id of obra.cardIds) {
+        if (!nextOrder.includes(id)) nextOrder.push(id);
+      }
+      obra.cardIds = nextOrder;
+      // Atualiza foco para o primeiro personagem incompleto da ordem recomendada
+      const firstIncomplete = nextOrder.find((cid) => {
+        const c = st.cards.find((x) => x.id === cid);
+        return c && (c.inventory[c.targetLevel] || 0) < 1;
+      });
+      if (firstIncomplete) {
+        obra.focusCardId = firstIncomplete;
+      }
+    }, 'Aplicar ordem recomendada da obra');
+  }
+
+  async deleteObra(obraId, deleteCardsToo = false) {
+    await this._commit((st) => {
+      const obra = st.obras.find((o) => o.id === obraId);
+      const linkedIds = obra ? new Set(obra.cardIds) : new Set();
+      st.obras = st.obras.filter((o) => o.id !== obraId);
+      if (deleteCardsToo && linkedIds.size > 0) {
+        st.cards = st.cards.filter((c) => !linkedIds.has(c.id));
+        if (st.activeCardId && linkedIds.has(st.activeCardId)) {
+          st.activeCardId = st.cards[0]?.id || null;
+        }
+      }
+      if (st.activeObraId === obraId) {
+        st.activeObraId = st.obras[0]?.id || null;
+      }
+      if (st.obras.length === 0) {
+        st.viewMode = 'card';
+      }
+    }, 'Remover obra');
   }
 
   _pushUndo(label) {
@@ -300,6 +590,12 @@ export class PlannerStore {
   async deleteCard(cardId) {
     await this._commit((st) => {
       st.cards = st.cards.filter((c) => c.id !== cardId);
+      for (const obra of st.obras || []) {
+        obra.cardIds = obra.cardIds.filter((id) => id !== cardId);
+        if (obra.focusCardId === cardId) {
+          obra.focusCardId = obra.cardIds[0] || null;
+        }
+      }
       if (st.activeCardId === cardId) {
         st.activeCardId = st.cards[0]?.id || null;
       }
@@ -511,6 +807,7 @@ export class PlannerStore {
       if (patch.windowsPerDay !== undefined) st.account.windowsPerDay = Math.max(1, Math.floor(Number(patch.windowsPerDay) || 4));
       if (patch.trackSelinhos !== undefined) st.account.trackSelinhos = Boolean(patch.trackSelinhos);
       if (patch.theme !== undefined) st.account.theme = patch.theme === 'light' ? 'light' : 'dark';
+      if (patch.rosterPinned !== undefined) st.account.rosterPinned = Boolean(patch.rosterPinned);
       if (patch.wildcards && typeof patch.wildcards === 'object') {
         for (let lvl = 1; lvl <= 4; lvl++) {
           if (patch.wildcards[lvl] !== undefined) {

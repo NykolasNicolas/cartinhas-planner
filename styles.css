@@ -260,7 +260,7 @@ input[type="number"] {
   font-size: 11.5px;
 }
 
-/* Card selector bar */
+/* Card / Obra selector bar */
 .card-bar {
   display: flex;
   align-items: center;
@@ -269,6 +269,42 @@ input[type="number"] {
   padding: 8px 10px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.mode-switch {
+  display: inline-flex;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 2px;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.mode-pill {
+  background: transparent;
+  color: var(--text-dim);
+  border: none;
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s;
+}
+
+.mode-pill.active {
+  background: var(--primary);
+  color: var(--primary-text);
+}
+
+.selector-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 190px;
 }
 
 .card-select-wrap {
@@ -279,7 +315,8 @@ input[type="number"] {
   min-width: 0;
 }
 
-#activeCardSelect {
+#activeCardSelect,
+#activeObraSelect {
   flex: 1;
   min-width: 0;
   background: var(--surface-2);
@@ -292,7 +329,8 @@ input[type="number"] {
   outline: none;
 }
 
-#activeCardSelect:focus {
+#activeCardSelect:focus,
+#activeObraSelect:focus {
   border-color: var(--text);
 }
 
@@ -512,9 +550,47 @@ button {
 .progress-top {
   display: flex;
   justify-content: space-between;
-  align-items: baseline;
+  align-items: center;
   gap: 8px;
   margin-bottom: 6px;
+}
+
+.progress-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.progress-swap-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  flex-shrink: 0;
+  transition: background 0.14s, transform 0.08s;
+}
+
+.progress-swap-btn:hover {
+  background: var(--surface-3);
+}
+
+.progress-swap-btn:active {
+  transform: scale(0.94);
+}
+
+.progress-swap-btn.is-card-view {
+  background: var(--primary);
+  color: var(--primary-text);
+  border-color: var(--primary);
 }
 
 .progress-name {
@@ -1035,19 +1111,291 @@ button {
 }
 
 .form-row input,
-.form-row select {
+.form-row select,
+.form-row textarea {
   background: var(--bg);
   color: var(--text);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   padding: 7px 9px;
   font-size: 13px;
+  font-family: inherit;
   outline: none;
 }
 
+.form-row textarea {
+  resize: vertical;
+  min-height: 82px;
+  line-height: 1.45;
+}
+
 .form-row input:focus,
-.form-row select:focus {
+.form-row select:focus,
+.form-row textarea:focus {
   border-color: var(--text);
+}
+
+/* Obra Mode Toggle & Roster */
+.obra-mode-bar {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.obra-mode-btn {
+  background: var(--surface-2);
+  color: var(--text-dim);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 8px;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  text-align: center;
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
+}
+
+.obra-mode-btn:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.obra-mode-btn.active {
+  background: var(--primary);
+  color: var(--primary-text);
+  border-color: var(--primary);
+}
+
+.roster-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.roster-header {
+  gap: 6px;
+}
+
+.roster-collapse-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
+  border: none;
+  color: var(--text);
+  padding: 2px 4px;
+  margin-left: -4px;
+  border-radius: 6px;
+  cursor: pointer;
+  min-width: 0;
+  text-align: left;
+}
+
+.roster-collapse-btn:hover {
+  background: var(--surface-2);
+}
+
+.collapse-chevron {
+  font-size: 13px;
+  color: var(--text-dim);
+  width: 14px;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.roster-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.pin-btn.is-pinned {
+  background: var(--primary);
+  color: var(--primary-text);
+  border-color: var(--primary);
+}
+
+.roster-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+
+.roster-item {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px 10px;
+  transition: opacity 0.14s, border-color 0.14s, box-shadow 0.14s;
+}
+
+.roster-item.is-dragging {
+  opacity: 0.42;
+}
+
+.roster-item.drag-over-top {
+  box-shadow: inset 0 2px 0 0 var(--text);
+}
+
+.roster-item.drag-over-bottom {
+  box-shadow: inset 0 -2px 0 0 var(--text);
+}
+
+.drag-handle {
+  color: var(--text-muted);
+  font-size: 13px;
+  letter-spacing: -1px;
+  cursor: grab;
+  user-select: none;
+  padding: 0 2px;
+  flex-shrink: 0;
+}
+
+.drag-handle:active {
+  cursor: grabbing;
+}
+
+.roster-item.is-focused {
+  border-color: var(--text);
+}
+
+.roster-item.is-done {
+  border-color: var(--emerald-border);
+  opacity: 0.85;
+}
+
+.roster-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.roster-name-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.roster-rank {
+  font-size: 10.5px;
+  font-weight: 800;
+  color: var(--text-muted);
+  min-width: 18px;
+}
+
+.roster-name {
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.roster-pill {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+.roster-pill.pill-focus {
+  background: var(--primary);
+  color: var(--primary-text);
+}
+
+.roster-pill.pill-done {
+  background: var(--emerald-bg);
+  color: var(--emerald-text);
+  border: 1px solid var(--emerald-border);
+}
+
+.roster-pill.pill-merge {
+  background: var(--amber-bg);
+  color: var(--amber-text);
+  border: 1px solid var(--amber-border);
+}
+
+.roster-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 5px;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.roster-bar {
+  height: 5px;
+  background: var(--surface-3);
+  border-radius: 999px;
+  overflow: hidden;
+  margin-top: 5px;
+}
+
+.roster-bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #71717a, #10b981);
+  border-radius: 999px;
+}
+
+.roster-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.roster-expand {
+  margin-top: 9px;
+  padding-top: 9px;
+  border-top: 1px solid var(--border);
+}
+
+.roster-expand-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 7px;
+}
+
+.check-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 130px;
+  overflow-y: auto;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 6px 8px;
+}
+
+.check-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.check-item input[type="checkbox"] {
+  accent-color: var(--emerald);
+  cursor: pointer;
 }
 
 .form-grid-2 {

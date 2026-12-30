@@ -19,11 +19,20 @@ import {
   checkForUpdates,
   dismissUpdateVersion
 } from '../updater/updater.js';
+import {
+  renderObraEmptyState,
+  renderObraNowTab,
+  renderObraStrategyTab,
+  renderObraEconomyTab,
+  resetUnpinnedRosterState
+} from './obraView.js';
 
 const store = new PlannerStore();
 
 let currentTab = 'now';
 let simBudgetSlider = 20;
+let batchTargetCardId = null;
+let addObraCardsTargetId = null;
 let updateInfo = { status: 'idle', currentVersion: getCurrentVersion(), hasUpdate: false };
 let mcCacheKey = null;
 let mcCacheResult = null;
@@ -35,7 +44,12 @@ let toastTimer = null;
 const $ = (id) => document.getElementById(id);
 const els = {
   cardBar: $('cardBar'),
+  btnModeCard: $('btnModeCard'),
+  btnModeObra: $('btnModeObra'),
+  cardSelectorGroup: $('cardSelectorGroup'),
+  obraSelectorGroup: $('obraSelectorGroup'),
   activeCardSelect: $('activeCardSelect'),
+  activeObraSelect: $('activeObraSelect'),
   tabsNav: $('tabsNav'),
   mainContent: $('mainContent'),
   btnThemeToggle: $('btnThemeToggle'),
@@ -44,6 +58,8 @@ const els = {
   btnOpenTab: $('btnOpenTab'),
   btnNewCardTop: $('btnNewCardTop'),
   btnEditCard: $('btnEditCard'),
+  btnNewObraTop: $('btnNewObraTop'),
+  btnEditObra: $('btnEditObra'),
   toast: $('toast'),
   // Card modal
   cardModal: $('cardModal'),
@@ -81,6 +97,33 @@ const els = {
   btnCloseUpdateModalFooter: $('btnCloseUpdateModalFooter'),
   btnOpenReleasePage: $('btnOpenReleasePage'),
   btnModalDownloadUpdate: $('btnModalDownloadUpdate'),
+  // Obra modal
+  obraModal: $('obraModal'),
+  obraModalTitle: $('obraModalTitle'),
+  obraForm: $('obraForm'),
+  formObraId: $('formObraId'),
+  formObraName: $('formObraName'),
+  formObraTarget: $('formObraTarget'),
+  formObraMode: $('formObraMode'),
+  formObraStrategy: $('formObraStrategy'),
+  formObraApplyWrap: $('formObraApplyWrap'),
+  formObraApplyAll: $('formObraApplyAll'),
+  formObraCreateSection: $('formObraCreateSection'),
+  formObraExistingWrap: $('formObraExistingWrap'),
+  formObraExistingList: $('formObraExistingList'),
+  formObraNewCards: $('formObraNewCards'),
+  btnDeleteObra: $('btnDeleteObra'),
+  btnCloseObraModal: $('btnCloseObraModal'),
+  btnCancelObraModal: $('btnCancelObraModal'),
+  // Add cards to Obra modal
+  addObraCardsModal: $('addObraCardsModal'),
+  addObraCardsTitle: $('addObraCardsTitle'),
+  addObraCardsForm: $('addObraCardsForm'),
+  addObraExistingWrap: $('addObraExistingWrap'),
+  addObraExistingList: $('addObraExistingList'),
+  addObraNewNames: $('addObraNewNames'),
+  btnCloseAddObraCards: $('btnCloseAddObraCards'),
+  btnCancelAddObraCards: $('btnCancelAddObraCards'),
   // Import file
   importFileInput: $('importFileInput')
 };
@@ -104,6 +147,14 @@ function fmtNum(val, decimals = 0) {
 
 function fmtSelinhos(val) {
   if (!Number.isFinite(val)) return '0';
+  if (val >= 1000000) {
+    const m = val / 1000000;
+    const formatted = m.toLocaleString('pt-BR', {
+      minimumFractionDigits: 0,
+      maximumFractionDigits: m >= 10 ? 1 : 2
+    });
+    return `${formatted}M`;
+  }
   if (val >= 100000) return `${fmtNum(val / 1000, 0)}k`;
   if (val >= 10000) return `${fmtNum(val / 1000, 1)}k`;
   return fmtNum(Math.round(val), 0);
@@ -188,8 +239,12 @@ function render(state, canUndo) {
   applyTheme(state.account?.theme || 'dark');
   els.btnUndoTop.disabled = !canUndo;
 
+  const viewMode = state.viewMode === 'obra' ? 'obra' : 'card';
   const activeCard = store.getActiveCard();
-  if (!activeCard) {
+  const activeObra = store.getActiveObra();
+
+  // Tela inicial se não houver nem cartas nem obras ainda
+  if (state.cards.length === 0 && state.obras.length === 0) {
     els.cardBar.classList.add('hidden');
     els.tabsNav.classList.add('hidden');
     renderWelcome();
@@ -197,21 +252,87 @@ function render(state, canUndo) {
   }
 
   els.cardBar.classList.remove('hidden');
-  els.tabsNav.classList.remove('hidden');
+  els.btnModeCard.classList.toggle('active', viewMode === 'card');
+  els.btnModeObra.classList.toggle('active', viewMode === 'obra');
+  els.cardSelectorGroup.classList.toggle('hidden', viewMode !== 'card');
+  els.obraSelectorGroup.classList.toggle('hidden', viewMode !== 'obra');
 
-  // Preenche dropdown de cartas salvas
-  els.activeCardSelect.innerHTML = state.cards
-    .map((c) => {
-      const doneTag = c.inventory[c.targetLevel] >= 1 ? ' ✓' : '';
-      const label = c.series ? `${c.name} (${c.series}) → Nv ${c.targetLevel}${doneTag}` : `${c.name} → Nv ${c.targetLevel}${doneTag}`;
-      return `<option value="${escapeHtml(c.id)}" ${c.id === activeCard.id ? 'selected' : ''}>${escapeHtml(label)}</option>`;
-    })
-    .join('');
+  // Preenche dropdown de cartas (APENAS cartas solo, fora de obras)
+  const soloCards = store.getStandaloneCards();
+  els.activeCardSelect.innerHTML = soloCards.length
+    ? soloCards
+        .map((c) => {
+          const doneTag = c.inventory[c.targetLevel] >= 1 ? ' ✓' : '';
+          const label = c.series ? `${c.name} (${c.series}) → Nv ${c.targetLevel}${doneTag}` : `${c.name} → Nv ${c.targetLevel}${doneTag}`;
+          return `<option value="${escapeHtml(c.id)}" ${c.id === activeCard?.id ? 'selected' : ''}>${escapeHtml(label)}</option>`;
+        })
+        .join('')
+    : '<option value="">Nenhuma carta solo</option>';
+  els.btnEditCard.disabled = !activeCard;
+
+  // Preenche dropdown de obras
+  els.activeObraSelect.innerHTML = state.obras.length
+    ? state.obras
+        .map((o) => {
+          const oCards = store.getObraCards(o.id);
+          const doneCnt = oCards.filter((c) => (c.inventory[c.targetLevel] || 0) >= 1).length;
+          const label = `${o.name} (${doneCnt}/${oCards.length} • Nv ${o.targetLevel})`;
+          return `<option value="${escapeHtml(o.id)}" ${o.id === activeObra?.id ? 'selected' : ''}>${escapeHtml(label)}</option>`;
+        })
+        .join('')
+    : '<option value="">Nenhuma obra</option>';
+  els.btnEditObra.disabled = !activeObra;
 
   // Atualiza aba ativa
   document.querySelectorAll('.tab-btn').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.tab === currentTab);
   });
+
+  if (viewMode === 'obra') {
+    if (!activeObra) {
+      els.tabsNav.classList.add('hidden');
+      renderObraEmptyState(els.mainContent, { openObraModal });
+      return;
+    }
+    els.tabsNav.classList.remove('hidden');
+    const obraCards = store.getObraCards(activeObra.id);
+    const obraCtx = {
+      escapeHtml,
+      fmtNum,
+      fmtSelinhos,
+      fmtTime,
+      store,
+      showToast,
+      handleUndo,
+      openBatchModal,
+      openAddObraCardsModal,
+      openCardModal,
+      copyVivaldiUrl,
+      exportBackup,
+      importFileInput: els.importFileInput,
+      updateInfo,
+      formatUpdateStatusText,
+      onCheckUpdatesNow: handleCheckUpdatesNow,
+      openUpdateDownload,
+      rerender: () => render(store.state, store.canUndo())
+    };
+    if (currentTab === 'now') {
+      renderObraNowTab(els.mainContent, activeObra, obraCards, state.account, canUndo, obraCtx);
+    } else if (currentTab === 'strategy') {
+      renderObraStrategyTab(els.mainContent, activeObra, obraCards, state.account, obraCtx);
+    } else {
+      renderObraEconomyTab(els.mainContent, activeObra, obraCards, state.account, obraCtx);
+    }
+    return;
+  }
+
+  // Modo Carta Individual (Solo)
+  if (!activeCard) {
+    els.tabsNav.classList.add('hidden');
+    renderSoloEmptyState(state.obras.length);
+    return;
+  }
+  els.tabsNav.classList.remove('hidden');
 
   if (currentTab === 'now') {
     renderNowTab(activeCard, state.account, canUndo);
@@ -222,17 +343,37 @@ function render(state, canUndo) {
   }
 }
 
+function renderSoloEmptyState(obrasCount) {
+  els.mainContent.innerHTML = `
+    <div class="welcome-card">
+      <img src="icons/icon128.png" alt="Cartas Solo" style="width:52px;height:52px;border-radius:12px;" />
+      <h2>Nenhuma Carta Solo cadastrada</h2>
+      <p>
+        Aqui aparecem apenas personagens individuais que não pertencem a nenhuma obra (ex.: um artista ou personagem solo).
+        ${obrasCount > 0 ? `Suas cartas de obra estão organizadas na aba <strong>Obra</strong>.` : ''}
+      </p>
+      <div class="welcome-actions">
+        <button id="btnEmptyAddSolo" class="btn-primary">+ Adicionar Carta Solo</button>
+        ${obrasCount > 0 ? `<button id="btnGoToObras" class="btn-ghost">Ir para minhas Obras (${obrasCount})</button>` : ''}
+      </div>
+    </div>
+  `;
+  $('btnEmptyAddSolo')?.addEventListener('click', () => openCardModal(null));
+  $('btnGoToObras')?.addEventListener('click', () => store.setViewMode('obra'));
+}
+
 function renderWelcome() {
   els.mainContent.innerHTML = `
     <div class="welcome-card">
       <img src="icons/icon128.png" alt="Cartinhas Planner" style="width:56px;height:56px;border-radius:12px;" />
       <h2>Bem-vindo ao Cartinhas Planner</h2>
       <p>
-        Planeje uma carta por vez estilo <strong>seelie.me</strong>: informe seu estoque por nível e descubra exatamente
+        Planeje uma carta por vez ou uma <strong>obra inteira</strong> estilo <strong>seelie.me</strong>: informe seu estoque por nível e descubra exatamente
         qual carta roletar ou fundir agora.
       </p>
       <div class="welcome-actions">
         <button id="btnWelcomeCreate" class="btn-primary">+ Adicionar Minha Carta</button>
+        <button id="btnWelcomeCreateObra" class="btn-ghost">+ Maximizar uma Obra Inteira</button>
         <button id="btnWelcomeClaire" class="btn-ghost">Importar Exemplo: Claire Aoki (PDF)</button>
       </div>
       <div class="compliance-box">
@@ -243,6 +384,7 @@ function renderWelcome() {
   `;
 
   $('btnWelcomeCreate').addEventListener('click', () => openCardModal(null));
+  $('btnWelcomeCreateObra').addEventListener('click', () => openObraModal(null));
   $('btnWelcomeClaire').addEventListener('click', async () => {
     await store.importClaireTemplate();
     showToast('Claire Aoki (PDF) carregada! Ajuste o estoque se ganhou +1 cópia.');
@@ -920,28 +1062,30 @@ function renderEconomyTab(card, account) {
   $('btnCopyUrlEcon').addEventListener('click', copyVivaldiUrl);
   $('btnExportJson').addEventListener('click', exportBackup);
   $('btnImportJson').addEventListener('click', () => els.importFileInput.click());
-  $('btnCheckUpdatesNow').addEventListener('click', async () => {
-    const btn = $('btnCheckUpdatesNow');
-    if (btn) {
-      btn.disabled = true;
-      btn.textContent = 'Verificando...';
-    }
-    updateInfo = await checkForUpdates({ force: true });
-    renderUpdateBanner();
-    if (currentTab === 'economy') {
-      render(store.state, store.canUndo());
-    }
-    if (updateInfo.status === 'update_available') {
-      showToast(`Nova versão v${updateInfo.latestVersion} disponível!`);
-    } else if (updateInfo.status === 'up_to_date') {
-      showToast(`Você já está na versão mais recente (v${updateInfo.currentVersion}).`);
-    } else if (updateInfo.status === 'unconfigured') {
-      showToast('Configure o repositório GitHub em src/updater/updater.js.');
-    } else {
-      showToast(updateInfo.error || 'Não foi possível verificar atualizações agora.');
-    }
-  });
+  $('btnCheckUpdatesNow').addEventListener('click', handleCheckUpdatesNow);
   $('btnEconDownloadUpdate')?.addEventListener('click', () => openUpdateDownload(true));
+}
+
+async function handleCheckUpdatesNow() {
+  const btn = $('btnCheckUpdatesNow');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Verificando...';
+  }
+  updateInfo = await checkForUpdates({ force: true });
+  renderUpdateBanner();
+  if (currentTab === 'economy') {
+    render(store.state, store.canUndo());
+  }
+  if (updateInfo.status === 'update_available') {
+    showToast(`Nova versão v${updateInfo.latestVersion} disponível!`);
+  } else if (updateInfo.status === 'up_to_date') {
+    showToast(`Você já está na versão mais recente (v${updateInfo.currentVersion}).`);
+  } else if (updateInfo.status === 'unconfigured') {
+    showToast('Configure o repositório GitHub em src/updater/updater.js.');
+  } else {
+    showToast(updateInfo.error || 'Não foi possível verificar atualizações agora.');
+  }
 }
 
 function formatUpdateStatusText(info) {
@@ -1003,13 +1147,88 @@ function openUpdateDownload(alsoOpenGuide = false) {
 // ============================================================
 
 function populateModalSelects() {
-  els.formTargetLevel.innerHTML = Array.from({ length: 9 }, (_, i) => i + 2)
+  const lvlOpts = Array.from({ length: 9 }, (_, i) => i + 2)
     .map((lvl) => `<option value="${lvl}" ${lvl === 10 ? 'selected' : ''}>Nível ${lvl}</option>`)
     .join('');
+  els.formTargetLevel.innerHTML = lvlOpts;
+  els.formObraTarget.innerHTML = lvlOpts;
 
-  els.formStrategyMode.innerHTML = STRATEGY_MODES.map(
+  const stratOpts = STRATEGY_MODES.map(
     (m) => `<option value="${m.id}">${escapeHtml(m.label)}</option>`
   ).join('');
+  els.formStrategyMode.innerHTML = stratOpts;
+  els.formObraStrategy.innerHTML = stratOpts;
+}
+
+function parseLines(text) {
+  return String(text || '')
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function openObraModal(obraToEdit = null) {
+  const isEdit = Boolean(obraToEdit);
+  els.obraModalTitle.textContent = isEdit ? `Editar Obra: ${obraToEdit.name}` : 'Nova Obra';
+  els.formObraId.value = isEdit ? obraToEdit.id : '';
+  els.formObraName.value = isEdit ? obraToEdit.name : '';
+  els.formObraTarget.value = String(isEdit ? obraToEdit.targetLevel : 10);
+  els.formObraMode.value = isEdit ? obraToEdit.mode : 'FOCUS_ONE';
+  els.formObraStrategy.value = isEdit ? obraToEdit.strategyMode : 'ADAPTIVE';
+  els.formObraApplyAll.checked = true;
+
+  els.btnDeleteObra.classList.toggle('hidden', !isEdit);
+  els.formObraApplyWrap.classList.toggle('hidden', !isEdit);
+  els.formObraCreateSection.classList.toggle('hidden', isEdit);
+
+  if (!isEdit) {
+    els.formObraNewCards.value = '';
+    const existingCards = store.getStandaloneCards();
+    els.formObraExistingWrap.classList.toggle('hidden', existingCards.length === 0);
+    els.formObraExistingList.innerHTML = existingCards
+      .map(
+        (c) => `
+        <label class="check-item">
+          <input type="checkbox" value="${escapeHtml(c.id)}" data-card-series="${escapeHtml((c.series || '').toLowerCase())}" />
+          <span>${escapeHtml(c.name)}${c.series ? ` <span class="muted-text">(${escapeHtml(c.series)})</span>` : ''}</span>
+        </label>`
+      )
+      .join('');
+  }
+
+  els.obraModal.classList.remove('hidden');
+  els.formObraName.focus();
+}
+
+function closeObraModal() {
+  els.obraModal.classList.add('hidden');
+}
+
+function openAddObraCardsModal(obra) {
+  addObraCardsTargetId = obra.id;
+  els.addObraCardsTitle.textContent = `+ Personagens em ${obra.name}`;
+  els.addObraNewNames.value = '';
+
+  const available = store.getStandaloneCards();
+  els.addObraExistingWrap.classList.toggle('hidden', available.length === 0);
+  els.addObraExistingList.innerHTML = available
+    .map((c) => {
+      const autoCheck = c.series && c.series.trim().toLowerCase() === obra.name.trim().toLowerCase();
+      return `
+        <label class="check-item">
+          <input type="checkbox" value="${escapeHtml(c.id)}" ${autoCheck ? 'checked' : ''} />
+          <span>${escapeHtml(c.name)}${c.series ? ` <span class="muted-text">(${escapeHtml(c.series)})</span>` : ''}</span>
+        </label>`;
+    })
+    .join('');
+
+  els.addObraCardsModal.classList.remove('hidden');
+  els.addObraNewNames.focus();
+}
+
+function closeAddObraCardsModal() {
+  els.addObraCardsModal.classList.add('hidden');
+  addObraCardsTargetId = null;
 }
 
 function openCardModal(cardToEdit = null) {
@@ -1045,6 +1264,7 @@ function closeCardModal() {
 }
 
 function openBatchModal(card) {
+  batchTargetCardId = card.id;
   els.batchNote.value = '';
   els.batchImpactPreview.classList.add('hidden');
   els.batchGrid.innerHTML = Array.from({ length: Math.min(10, card.targetLevel) }, (_, i) => i + 1)
@@ -1100,6 +1320,7 @@ function openBatchModal(card) {
 
 function closeBatchModal() {
   els.batchModal.classList.add('hidden');
+  batchTargetCardId = null;
 }
 
 // ============================================================
@@ -1158,19 +1379,117 @@ els.btnThemeToggle.addEventListener('click', () => {
 els.btnUndoTop.addEventListener('click', handleUndo);
 els.btnCopyVivaldi.addEventListener('click', copyVivaldiUrl);
 els.btnOpenTab.addEventListener('click', openFullTab);
+els.btnModeCard.addEventListener('click', () => store.setViewMode('card'));
+els.btnModeObra.addEventListener('click', () => store.setViewMode('obra'));
+
 els.btnNewCardTop.addEventListener('click', () => openCardModal(null));
 els.btnEditCard.addEventListener('click', () => {
   const active = store.getActiveCard();
   if (active) openCardModal(active);
 });
+els.btnNewObraTop.addEventListener('click', () => openObraModal(null));
+els.btnEditObra.addEventListener('click', () => {
+  const active = store.getActiveObra();
+  if (active) openObraModal(active);
+});
 
 els.activeCardSelect.addEventListener('change', (e) => {
   store.setActiveCard(e.target.value);
+});
+els.activeObraSelect.addEventListener('change', (e) => {
+  store.setActiveObra(e.target.value);
+});
+
+// Auto-seleciona cartas com a mesma obra ao digitar o nome da Nova Obra
+els.formObraName.addEventListener('input', () => {
+  if (els.formObraId.value) return;
+  const typed = els.formObraName.value.trim().toLowerCase();
+  if (!typed) return;
+  els.formObraExistingList.querySelectorAll('input[type="checkbox"]').forEach((chk) => {
+    const s = chk.dataset.cardSeries || '';
+    if (s && s === typed) chk.checked = true;
+  });
+});
+
+// Modal Obra
+els.btnCloseObraModal.addEventListener('click', closeObraModal);
+els.btnCancelObraModal.addEventListener('click', closeObraModal);
+els.obraModal.addEventListener('click', (e) => {
+  if (e.target === els.obraModal) closeObraModal();
+});
+
+els.obraForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const id = els.formObraId.value;
+  const name = els.formObraName.value.trim();
+  if (!name) return;
+
+  const targetLevel = Number(els.formObraTarget.value);
+  const mode = els.formObraMode.value;
+  const strategyMode = els.formObraStrategy.value;
+
+  if (id) {
+    const applyAll = els.formObraApplyAll.checked;
+    await store.updateObra(id, {
+      name,
+      targetLevel,
+      mode,
+      strategyMode,
+      applyTargetToCards: applyAll,
+      applyStrategyToCards: applyAll
+    });
+    showToast(`Obra "${name}" atualizada.`);
+  } else {
+    const existingCardIds = Array.from(els.formObraExistingList.querySelectorAll('input[type="checkbox"]:checked')).map(
+      (el) => el.value
+    );
+    const newCardNames = parseLines(els.formObraNewCards.value);
+    await store.createObra({ name, targetLevel, mode, strategyMode, newCardNames, existingCardIds });
+    const total = existingCardIds.length + newCardNames.length;
+    showToast(`Obra "${name}" criada com ${total} personagem(ns)!`);
+  }
+  closeObraModal();
+});
+
+els.btnDeleteObra.addEventListener('click', async () => {
+  const id = els.formObraId.value;
+  if (!id) return;
+  if (confirm('Excluir esta obra? (As cartas individuais continuam salvas na aba Carta.)')) {
+    await store.deleteObra(id, false);
+    closeObraModal();
+    showToast('Obra removida.');
+  }
+});
+
+// Modal Adicionar Personagens na Obra
+els.btnCloseAddObraCards.addEventListener('click', closeAddObraCardsModal);
+els.btnCancelAddObraCards.addEventListener('click', closeAddObraCardsModal);
+els.addObraCardsModal.addEventListener('click', (e) => {
+  if (e.target === els.addObraCardsModal) closeAddObraCardsModal();
+});
+
+els.addObraCardsForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!addObraCardsTargetId) return;
+  const existingCardIds = Array.from(els.addObraExistingList.querySelectorAll('input[type="checkbox"]:checked')).map(
+    (el) => el.value
+  );
+  const newCardNames = parseLines(els.addObraNewNames.value);
+  if (existingCardIds.length === 0 && newCardNames.length === 0) {
+    showToast('Digite pelo menos 1 nome ou marque uma carta existente.');
+    return;
+  }
+  await store.addCardsToObra(addObraCardsTargetId, { newCardNames, existingCardIds });
+  closeAddObraCardsModal();
+  showToast(`${existingCardIds.length + newCardNames.length} personagem(ns) adicionado(s)!`);
 });
 
 document.querySelectorAll('.tab-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
     currentTab = btn.dataset.tab;
+    if (currentTab !== 'now') {
+      resetUnpinnedRosterState();
+    }
     render(store.state, store.canUndo());
   });
 });
@@ -1228,8 +1547,8 @@ els.batchModal.addEventListener('click', (e) => {
 
 els.batchForm.addEventListener('submit', async (e) => {
   e.preventDefault();
-  const active = store.getActiveCard();
-  if (!active) return;
+  const targetId = batchTargetCardId || store.getActiveCard()?.id;
+  if (!targetId) return;
 
   const additions = {};
   els.batchGrid.querySelectorAll('[data-batch-lvl]').forEach((inp) => {
@@ -1242,7 +1561,7 @@ els.batchForm.addEventListener('submit', async (e) => {
     return;
   }
 
-  await store.addBatchCopies(active.id, additions, els.batchNote.value.trim() || 'Troca / Drop');
+  await store.addBatchCopies(targetId, additions, els.batchNote.value.trim() || 'Troca / Drop');
   closeBatchModal();
   showToast('Cópias adicionadas e prazo recalculado!');
 });

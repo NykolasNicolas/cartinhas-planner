@@ -41,13 +41,26 @@
       </div>
     </section>
 
-    <!-- Seletor da carta ativa -->
+    <!-- Seletor de Modo (Carta / Obra) e item ativo -->
     <section id="cardBar" class="card-bar hidden">
-      <div class="card-select-wrap">
-        <select id="activeCardSelect" aria-label="Carta ativa"></select>
-        <button id="btnEditCard" class="btn-ghost btn-sm" title="Editar carta ativa">✎</button>
+      <div class="mode-switch" role="group" aria-label="Modo de visualização">
+        <button id="btnModeCard" class="mode-pill active" type="button">Carta</button>
+        <button id="btnModeObra" class="mode-pill" type="button">Obra</button>
       </div>
-      <button id="btnNewCardTop" class="btn-primary btn-sm">+ Nova Carta</button>
+      <div id="cardSelectorGroup" class="selector-group">
+        <div class="card-select-wrap">
+          <select id="activeCardSelect" aria-label="Carta ativa"></select>
+          <button id="btnEditCard" class="btn-ghost btn-sm" title="Editar carta ativa">✎</button>
+        </div>
+        <button id="btnNewCardTop" class="btn-primary btn-sm">+ Carta</button>
+      </div>
+      <div id="obraSelectorGroup" class="selector-group hidden">
+        <div class="card-select-wrap">
+          <select id="activeObraSelect" aria-label="Obra ativa"></select>
+          <button id="btnEditObra" class="btn-ghost btn-sm" title="Editar obra ativa">✎</button>
+        </div>
+        <button id="btnNewObraTop" class="btn-primary btn-sm">+ Obra</button>
+      </div>
     </section>
 
     <!-- Navegação por abas -->
@@ -155,6 +168,88 @@
           <button type="button" id="btnModalDownloadUpdate" class="btn-success">Baixar (.zip)</button>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- Modal: Criar / Editar Obra -->
+  <div id="obraModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="obraModalTitle">Nova Obra</h2>
+        <button id="btnCloseObraModal" class="icon-btn" aria-label="Fechar">✕</button>
+      </div>
+      <form id="obraForm" class="modal-body">
+        <input type="hidden" id="formObraId" />
+        <div class="form-row">
+          <label for="formObraName">Nome da Obra *</label>
+          <input id="formObraName" type="text" placeholder="Ex.: Gleipnir" required maxlength="60" />
+        </div>
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label for="formObraTarget">Nível Alvo *</label>
+            <select id="formObraTarget"></select>
+          </div>
+          <div class="form-row">
+            <label for="formObraMode">Modo de Evolução</label>
+            <select id="formObraMode">
+              <option value="FOCUS_ONE">Focar 1 por vez</option>
+              <option value="FASTEST_ALL">Obra toda mais rápido</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-row">
+          <label for="formObraStrategy">Estratégia Padrão</label>
+          <select id="formObraStrategy"></select>
+        </div>
+
+        <div id="formObraApplyWrap" class="switch-row hidden">
+          <span class="muted-text">Aplicar nível alvo e estratégia em todas as cartas da obra</span>
+          <input id="formObraApplyAll" type="checkbox" checked />
+        </div>
+
+        <div id="formObraCreateSection">
+          <div id="formObraExistingWrap" class="form-row hidden">
+            <label>Vincular cartas já cadastradas (mantém seu progresso atual)</label>
+            <div id="formObraExistingList" class="check-list"></div>
+          </div>
+          <div class="form-row">
+            <label for="formObraNewCards">Adicionar personagens da obra (1 nome por linha)</label>
+            <textarea id="formObraNewCards" rows="5" placeholder="Shuichi Kagaya&#10;Elena Aoki&#10;Kaito&#10;..."></textarea>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" id="btnDeleteObra" class="btn-danger btn-sm hidden">Excluir Obra</button>
+          <div class="spacer"></div>
+          <button type="button" id="btnCancelObraModal" class="btn-ghost">Cancelar</button>
+          <button type="submit" class="btn-primary">Salvar Obra</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Adicionar Personagens na Obra -->
+  <div id="addObraCardsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="addObraCardsTitle">+ Adicionar Personagens</h2>
+        <button id="btnCloseAddObraCards" class="icon-btn" aria-label="Fechar">✕</button>
+      </div>
+      <form id="addObraCardsForm" class="modal-body">
+        <div id="addObraExistingWrap" class="form-row hidden">
+          <label>Vincular cartas já cadastradas</label>
+          <div id="addObraExistingList" class="check-list"></div>
+        </div>
+        <div class="form-row">
+          <label for="addObraNewNames">Novos personagens (1 nome por linha)</label>
+          <textarea id="addObraNewNames" rows="5" placeholder="Digite ou cole um personagem por linha..."></textarea>
+        </div>
+        <div class="modal-footer">
+          <div class="spacer"></div>
+          <button type="button" id="btnCancelAddObraCards" class="btn-ghost">Cancelar</button>
+          <button type="submit" class="btn-primary">Adicionar à Obra</button>
+        </div>
+      </form>
     </div>
   </div>
 

@@ -27,6 +27,13 @@
     import { getNextAction } from '../src/engine/advisor.js';
     import { PlannerStore } from '../src/state/store.js';
     import { compareSemver, normalizeVersion, checkForUpdates } from '../src/updater/updater.js';
+    import {
+      computeObraProgress,
+      computeObraFrontier,
+      runObraMonteCarlo,
+      getObraNextAction,
+      computeRecommendedObraOrder
+    } from '../src/engine/obra.js';
 
     const logs = [];
     let passed = 0;
@@ -134,6 +141,89 @@
       assert('Updater normalizeVersion strips v prefix', normalizeVersion('v2.3.4-beta') === '2.3.4');
       const unconf = await checkForUpdates({ force: true, repoOverride: '' });
       assert('Updater sem repo configurado retorna unconfigured sem erro', unconf.status === 'unconfigured' && !unconf.hasUpdate);
+
+      // 8. Validar Motor de Obra (Gleipnir com múltiplas cartas: FOCUS_ONE e FASTEST_ALL)
+      const cardA = {
+        id: 'ca', name: 'Claire Aoki', series: 'Gleipnir', targetLevel: 10, strategyMode: 'ADAPTIVE',
+        inventory: { 1: 1, 2: 18, 3: 7, 4: 0, 5: 0, 6: 0, 7: 1, 8: 0, 9: 0, 10: 0 }
+      };
+      const cardB = {
+        id: 'cb', name: 'Shuichi Kagaya', series: 'Gleipnir', targetLevel: 10, strategyMode: 'ADAPTIVE',
+        inventory: { 1: 5, 2: 4, 3: 0, 4: 1, 5: 0, 6: 0, 7: 0, 8: 0, 9: 0, 10: 0 }
+      };
+      const cardC = {
+        id: 'cc', name: 'Elena Aoki', series: 'Gleipnir', targetLevel: 10, strategyMode: 'ADAPTIVE',
+        inventory: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, 7: 0, 8: 0, 9: 0, 10: 1 }
+      };
+      const obraCards = [cardA, cardB, cardC];
+      const obraProg = computeObraProgress(obraCards);
+      assert('Obra progress: 1/3 concluída, totalNeeded = 96 Nv5, ownedAtGoal = 36', obraProg.completedCount === 1 && obraProg.totalCards === 3 && obraProg.totalNeeded === 96 && obraProg.ownedAtGoal === 36);
+
+      // FOCUS_ONE focado em cardA recomenda roletar Claire Nv 3
+      const obraFocus = { id: 'o1', name: 'Gleipnir', targetLevel: 10, mode: 'FOCUS_ONE', strategyMode: 'ADAPTIVE', cardIds: ['ca', 'cb', 'cc'], focusCardId: 'ca' };
+      const actFocus = getObraNextAction(obraFocus, obraCards, acc);
+      assert('Obra FOCUS_ONE foca Claire Nv 3', actFocus.type === 'ROLL' && actFocus.targetCard.id === 'ca' && actFocus.level === 3, `${actFocus.targetCard?.name} L${actFocus.level}`);
+
+      // FOCUS_ONE com foco apontando para carta já concluída (cardC) avança automaticamente para primeira incompleta (cardA)
+      const actAutoAdv = getObraNextAction({ ...obraFocus, focusCardId: 'cc' }, obraCards, acc);
+      assert('Obra FOCUS_ONE avança automaticamente quando carta focada já está Nv 10', actAutoAdv.targetCard.id === 'ca');
+
+      // FASTEST_ALL escolhe globalmente Nv 4 de Shuichi (cardB) acima de Nv 3 de Claire (cardA)
+      const obraFast = { ...obraFocus, mode: 'FASTEST_ALL' };
+      const actFast = getObraNextAction(obraFast, obraCards, acc);
+      assert('Obra FASTEST_ALL escolhe globalmente Nv 4 (Shuichi) antes de Nv 3 (Claire)', actFast.type === 'ROLL' && actFast.targetCard.id === 'cb' && actFast.level === 4, `${actFast.targetCard?.name} L${actFast.level}`);
+
+      // FASTEST_ALL prioriza fusão gratuita Nv 5+ de qualquer carta mesmo com limite diário 6/6
+      const cardBWithL5 = { ...cardB, inventory: { ...cardB.inventory, 5: 2 } };
+      const actFastMerge = getObraNextAction(obraFast, [cardA, cardBWithL5, cardC], { ...acc, upgradesUsedToday: 6 });
+      assert('Obra FASTEST_ALL prioriza fusão gratuita L5->L6 mesmo em 6/6', actFastMerge.type === 'MERGE' && actFastMerge.targetCard.id === 'cb' && actFastMerge.level === 5);
+
+      // Fronteira & Monte Carlo da Obra
+      const obraFrontier = computeObraFrontier(obraCards, 6, 0);
+      const obraSsss = obraFrontier.find((r) => r.code === 'SSSS');
+      assert('Obra frontier SSSS soma dias das cartas incompletas (> 45 dias)', obraSsss.expectedDays > 45, `${obraSsss.expectedDays.toFixed(1)} d`);
+
+      const obraMc = runObraMonteCarlo({ cards: obraCards, dailyLimit: 6, upgradesUsedToday: 0, iterations: 400, seed: 7 });
+      assert('Obra Monte Carlo retorna P10 <= Média <= P90 coerentes', obraMc.days.p10 > 0 && obraMc.days.p10 <= obraMc.days.mean && obraMc.days.mean <= obraMc.days.p90, `mean=${obraMc.days.mean.toFixed(1)} (${obraMc.days.p10}-${obraMc.days.p90})`);
+
+      // Store: criar obra vinculando carta existente + criando novas em lote
+      localStorage.removeItem('cartinhas_planner_state_v1');
+      const store2 = new PlannerStore();
+      await store2.init();
+      const claireId = await store2.importClaireTemplate();
+      const obraId = await store2.createObra({
+        name: 'Gleipnir',
+        targetLevel: 10,
+        mode: 'FASTEST_ALL',
+        strategyMode: 'ADAPTIVE',
+        existingCardIds: [claireId],
+        newCardNames: ['Shuichi Kagaya', 'Elena Aoki']
+      });
+      assert('Store createObra vincula existente e cria novas cartas em lote', store2.getObraCards(obraId).length === 3 && store2.state.viewMode === 'obra');
+
+      // 9. Validar Ordem Recomendada, Drag-and-Drop (moveObraCardToIndex) e Separação Solo vs Obra
+      const cardEmpty = {
+        id: 'cd', name: 'Kaito', series: 'Gleipnir', targetLevel: 10, strategyMode: 'ADAPTIVE',
+        inventory: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, 7: 0, 8: 0, 9: 0, 10: 0 }
+      };
+      const recOrder = computeRecommendedObraOrder([cardEmpty, cardC, cardB, cardA], 6);
+      assert('Ordem recomendada coloca Claire (mais perto) em #1, Shuichi #2, Kaito (0 cartas) #3 e Elena (Nv 10) por último',
+        recOrder[0] === 'ca' && recOrder[1] === 'cb' && recOrder[2] === 'cd' && recOrder[3] === 'cc',
+        recOrder.join(' -> '));
+
+      // Drag #1 (idx 0) para #3 (idx 2): empurra os demais para cima
+      const idsBefore = store2.getObraCards(obraId).map((c) => c.id);
+      await store2.moveObraCardToIndex(obraId, idsBefore[0], 2);
+      const idsAfter = store2.getObraCards(obraId).map((c) => c.id);
+      assert('Drag #1 -> #3 move item 0 para posição 2 e desloca o resto',
+        idsAfter[0] === idsBefore[1] && idsAfter[1] === idsBefore[2] && idsAfter[2] === idsBefore[0]);
+
+      // Separação Solo vs Obra: criar Joji (solo) e verificar que getStandaloneCards retorna SOMENTE Joji
+      const jojiId = await store2.createCard({ name: 'Joji', series: '', targetLevel: 10 });
+      const solos = store2.getStandaloneCards();
+      assert('Modo Carta (Solo) mostra apenas cartas fora de obras (Joji)',
+        solos.length === 1 && solos[0].id === jojiId,
+        solos.map((c) => c.name).join(', '));
 
       // Limpa localStorage de teste
       localStorage.removeItem('cartinhas_planner_state_v1');
