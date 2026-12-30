@@ -583,7 +583,29 @@ export function renderObraNowTab(mainEl, obra, cards, account, canUndo, ctx) {
           </div>
           ${
             obraWildcardsOpen
-              ? `
+              ? (() => {
+                  const focusWcBtns =
+                    obra.mode === 'FOCUS_ONE' && targetCard && targetCard.useWildcards
+                      ? [1, 2, 3, 4, 5]
+                          .map((cardLvl) => {
+                            const reqWc = requiredWildcardLevel(cardLvl, Boolean(targetCard.isFoil));
+                            if (reqWc === null) return null;
+                            const wcQty = account.wildcards[reqWc] || 0;
+                            if (wcQty < 1 || (targetCard.inventory[cardLvl] || 0) < 1 || cardLvl >= targetCard.targetLevel) return null;
+                            return `<button class="kpi-mini-btn" data-obra-use-wc="${cardLvl}" data-cid="${targetCard.id}">Nv ${cardLvl} + Nv ${reqWc} → Nv ${cardLvl + 1} (${wcQty})</button>`;
+                          })
+                          .filter(Boolean)
+                          .join('')
+                      : '';
+                  return `
+            ${
+              obra.mode === 'FOCUS_ONE' && targetCard
+                ? `<div class="switch-row" style="padding:2px 0 8px;">
+                     <span class="muted-text">Permitir usar coringas com ${escapeHtml(targetCard.name)}</span>
+                     <input id="chkObraUseWildcards" type="checkbox" ${targetCard.useWildcards ? 'checked' : ''} />
+                   </div>`
+                : ''
+            }
             <div class="mini-inv-grid" style="grid-template-columns:repeat(5,1fr);margin:0;">
               ${Array.from({ length: WILDCARD_MAX_LEVEL }, (_, i) => i + 1)
                 .map(
@@ -599,7 +621,15 @@ export function renderObraNowTab(mainEl, obra, cards, account, canUndo, ctx) {
                 )
                 .join('')}
             </div>
-          `
+            ${
+              obra.mode === 'FOCUS_ONE' && targetCard && targetCard.useWildcards
+                ? focusWcBtns
+                  ? `<div class="kpi-inline-btns" style="flex-wrap:wrap;margin-top:8px;">${focusWcBtns}</div>`
+                  : `<p class="muted-text" style="font-size:11px;margin-top:7px;">Nenhum coringa compatível disponível para ${escapeHtml(targetCard.name)} agora.</p>`
+                : ''
+            }
+          `;
+                })()
               : ''
           }
         </section>
@@ -713,6 +743,11 @@ export function renderObraNowTab(mainEl, obra, cards, account, canUndo, ctx) {
   document.getElementById('btnToggleObraWildcards')?.addEventListener('click', () => {
     obraWildcardsOpen = !obraWildcardsOpen;
     ctx.rerender();
+  });
+  document.getElementById('chkObraUseWildcards')?.addEventListener('change', (e) => {
+    if (targetCard) {
+      store.updateCardMeta(targetCard.id, { useWildcards: e.target.checked });
+    }
   });
   mainEl.querySelectorAll('[data-obra-wc-input]').forEach((inp) => {
     inp.addEventListener('change', () => {

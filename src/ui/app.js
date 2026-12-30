@@ -597,7 +597,11 @@ function renderNowTab(card, account, canUndo) {
       ${
         soloWildcardsOpen
           ? `
-        <div class="mini-inv-grid" style="grid-template-columns:repeat(5,1fr);margin:0 0 8px;">
+        <div class="switch-row" style="padding:2px 0 8px;">
+          <span class="muted-text">Permitir usar coringas com ${escapeHtml(card.name)}</span>
+          <input id="chkUseWildcards" type="checkbox" ${card.useWildcards ? 'checked' : ''} />
+        </div>
+        <div class="mini-inv-grid" style="grid-template-columns:repeat(5,1fr);margin:0;">
           ${Array.from({ length: WILDCARD_MAX_LEVEL }, (_, i) => i + 1)
             .map(
               (lvl) => `
@@ -613,9 +617,11 @@ function renderNowTab(card, account, canUndo) {
             .join('')}
         </div>
         ${
-          wcButtons
-            ? `<div class="kpi-inline-btns" style="flex-wrap:wrap;margin-top:0;">${wcButtons}</div>`
-            : `<p class="muted-text" style="font-size:11px;">Nenhum coringa compatível disponível para ${escapeHtml(card.name)} agora.</p>`
+          card.useWildcards
+            ? wcButtons
+              ? `<div class="kpi-inline-btns" style="flex-wrap:wrap;margin-top:8px;">${wcButtons}</div>`
+              : `<p class="muted-text" style="font-size:11px;margin-top:7px;">Nenhum coringa compatível disponível para ${escapeHtml(card.name)} agora.</p>`
+            : ''
         }
       `
           : ''
@@ -700,7 +706,9 @@ function renderNowTab(card, account, canUndo) {
         </section>
       </div>
 
-      <div style="display:flex;flex-direction:column;gap:12px;">
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        ${wildcardBarHtml}
+
         <!-- Inventário Rápido -->
         <section class="card">
           <div class="card-header">
@@ -710,8 +718,6 @@ function renderNowTab(card, account, canUndo) {
             ${invLevelsHtml}
           </div>
         </section>
-
-        ${wildcardBarHtml}
       </div>
     </div>
   `;
@@ -787,6 +793,10 @@ function renderNowTab(card, account, canUndo) {
   $('btnToggleSoloWildcards')?.addEventListener('click', () => {
     soloWildcardsOpen = !soloWildcardsOpen;
     render(store.state, store.canUndo());
+  });
+
+  $('chkUseWildcards')?.addEventListener('change', (e) => {
+    store.updateCardMeta(card.id, { useWildcards: e.target.checked });
   });
 
   els.mainContent.querySelectorAll('[data-wc-input]').forEach((inp) => {

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Cartinhas Planner",
-  "version": "1.1.2",
+  "version": "1.1.3",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAy2eVjcdU1YU9Lp5i5kdL4PcVKgV6KmLyF0cKONvIoYtQbxN5TX1Y3dCNxjI7qtT3umtu1tMndYtkzSrO0BjEnw6RO6X+zOS+YRDCxsG0VSPojxdx07zqg6unKf2f3ZIc0f6BuTapI3F/GUIaUCmy+GAsmhuoJZIrQ8HJYGe4qk5ya0sTS7U3D56hYN9eYWygGWBg38lzid28vGL398+hIodFuSWqmdBx7LQc2cmlB8t0fUQMXgxNv2h5/LBEXoBpomSod7QannH56IxC41o2z/gQ0xxbt/081xT1zFSt9FVrCZFOV1Dm/pay1Bkd+DhK27wnOV4JqJx0Qf6rNQRVNQIDAQAB",
   "description": "Planejador 100% manual e isolado para otimizar upgrades e fusões de cartas do cartinhas.net.",
   "icons": {
