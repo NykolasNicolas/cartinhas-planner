@@ -450,6 +450,7 @@ export function getObraNextAction(obra, cards, account) {
       const { card, progress, surplus } = item;
       if (lvl < card.targetLevel && (card.inventory[lvl] || 0) >= 2) {
         const pairs = countPairs(card.inventory, lvl);
+        const dName = card.isFoil ? `${card.name} (Foil)` : card.name;
         return {
           type: 'MERGE',
           isHighLevel: true,
@@ -457,7 +458,7 @@ export function getObraNextAction(obra, cards, account) {
           nextLevel: lvl + 1,
           availablePairs: pairs,
           badge: `OBRA • FUSÃO GRATUITA`,
-          title: `Fundir 2× ${card.name} Nv ${lvl} → 1× Nv ${lvl + 1}`,
+          title: `Fundir 2× ${dName} Nv ${lvl} → 1× Nv ${lvl + 1}`,
           subtitle: `Fusão gratuita (0 selinhos, 0 limite diário). ${
             lvl + 1 === card.targetLevel
               ? `Finaliza ${card.name} Nv ${card.targetLevel}!`
@@ -540,6 +541,7 @@ export function getObraNextAction(obra, cards, account) {
       const { card, progress, surplus } = bestCandidate;
       const odds = ROULETTE_ODDS[lvl];
       const lowSelinhos = trackSelinhos && selinhos < odds.cost;
+      const dName = card.isFoil ? `${card.name} (Foil)` : card.name;
       return {
         type: 'ROLL',
         level: lvl,
@@ -549,7 +551,7 @@ export function getObraNextAction(obra, cards, account) {
         odds,
         lowSelinhos,
         badge: `OBRA • ROLETAR NÍVEL ${ROMAN_LEVELS[lvl]}`,
-        title: `Roletar 1× ${card.name} Nv ${lvl}`,
+        title: `Roletar 1× ${dName} Nv ${lvl}`,
         subtitle: `Custo: ${odds.cost} selinhos • Sucesso: ${Math.round((odds.plus1 + odds.plus2) * 100)}% • Queda/Destruição: ${Math.round((odds.drop1 + odds.destroy) * 100)}%`,
         reason: `Ordem global da obra (4→3→2→1): Nv ${lvl} é o maior nível disponível em ${obra.name}, priorizando ${card.name} por estar mais perto de concluir.`,
         progress,

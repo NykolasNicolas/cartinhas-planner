@@ -104,6 +104,13 @@
           <label for="formStrategyMode">Estratégia</label>
           <select id="formStrategyMode"></select>
         </div>
+        <div class="switch-row foil-switch-row">
+          <div>
+            <strong style="font-size:12px;">✨ Carta Foil (2× pontos)</strong>
+            <span class="muted-text" style="display:block;font-size:11px;">Só funde com Foil • Coringa exige +1 nível (máx. Nv 4 + Cor. 5 → Nv 5)</span>
+          </div>
+          <input id="formCardFoil" type="checkbox" />
+        </div>
 
         <div id="formInventorySection" class="form-row">
           <label>Estoque Inicial por Nível (opcional — pode ajustar depois)</label>
@@ -201,9 +208,16 @@
           <label for="formObraStrategy">Estratégia Padrão</label>
           <select id="formObraStrategy"></select>
         </div>
+        <div class="switch-row foil-switch-row">
+          <div>
+            <strong style="font-size:12px;">✨ Obra Foil (2× pontos)</strong>
+            <span class="muted-text" style="display:block;font-size:11px;">Marca as cartas da obra como Foil (Coringa exige +1 nível)</span>
+          </div>
+          <input id="formObraFoil" type="checkbox" />
+        </div>
 
         <div id="formObraApplyWrap" class="switch-row hidden">
-          <span class="muted-text">Aplicar nível alvo e estratégia em todas as cartas da obra</span>
+          <span class="muted-text">Aplicar nível alvo, estratégia e Foil em todas as cartas da obra</span>
           <input id="formObraApplyAll" type="checkbox" checked />
         </div>
 

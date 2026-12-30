@@ -26,13 +26,14 @@ export function getNextAction(card, account) {
 
   const progress = computeGoalProgress(inventory, targetLevel);
   const surplus = computeSurplusMetrics(inventory, targetLevel);
+  const displayName = card.isFoil ? `${card.name} (Foil)` : card.name;
 
   // 0. Meta já alcançada!
   if (progress.alreadyCompleted) {
     return {
       type: 'COMPLETE',
       badge: 'META CONCLUÍDA',
-      title: `${card.name} Nível ${targetLevel} concluída!`,
+      title: `${displayName} Nível ${targetLevel} concluída!`,
       subtitle: 'Você atingiu o nível alvo. Pode criar ou selecionar a próxima carta para planejar.',
       progress,
       surplus
@@ -51,7 +52,7 @@ export function getNextAction(card, account) {
           nextLevel: lvl + 1,
           availablePairs: pairs,
           badge: 'FUSÃO GRATUITA',
-          title: `Fundir 2× ${card.name} Nv ${lvl} → 1× Nv ${lvl + 1}`,
+          title: `Fundir 2× ${displayName} Nv ${lvl} → 1× Nv ${lvl + 1}`,
           subtitle: `Fusão gratuita (0 selinhos, não gasta limite diário). ${
             lvl + 1 === targetLevel
               ? 'Esta fusão finaliza sua meta!'
@@ -76,7 +77,7 @@ export function getNextAction(card, account) {
           nextLevel: lvl + 1,
           availablePairs: countPairs(inventory, lvl),
           badge: 'FUSÃO FINAL (0 DIAS)',
-          title: `Fundir 2× ${card.name} Nv ${lvl} → 1× Nv ${lvl + 1}`,
+          title: `Fundir 2× ${displayName} Nv ${lvl} → 1× Nv ${lvl + 1}`,
           subtitle: 'Você já tem cartas suficientes para fechar a meta 100% por fusão gratuita, sem gastar limite diário nem selinhos!',
           reason: 'Estoque suficiente para concluir imediatamente via fusão pura (0 giros).',
           progress,
@@ -105,7 +106,7 @@ export function getNextAction(card, account) {
         nextLevel: 2,
         availablePairs: safePairs,
         badge: 'FUSÃO SEGURA (ECONOMIZA DIA)',
-        title: `Fundir 2× ${card.name} Nv 1 → 1× Nv 2`,
+        title: `Fundir 2× ${displayName} Nv 1 → 1× Nv 2`,
         subtitle: `Excedente seguro ativo (${surplus.lowLevelPoints.toFixed(1)} pts ≥ ${surplus.thresholdL1Remaining.toFixed(1)} pts). Economiza ~1 upgrade diário sem risco de faltar cartas.`,
         reason: `Cada par Nv 1→2 reduz ~${surplus.l1MergePointCost.toFixed(2)} pts de excedente e corta ~1 upgrade do limite diário.`,
         progress,
@@ -128,7 +129,7 @@ export function getNextAction(card, account) {
         nextLevel: 3,
         availablePairs: safePairs,
         badge: 'FUSÃO SEGURA (ACELERA PRAZO)',
-        title: `Fundir 2× ${card.name} Nv 2 → 1× Nv 3`,
+        title: `Fundir 2× ${displayName} Nv 2 → 1× Nv 3`,
         subtitle: `Folga alta de cartas (${surplus.lowLevelPoints.toFixed(1)} pts ≥ ${surplus.thresholdL2Remaining.toFixed(1)} pts). Economiza ~1,2 upgrade diário.`,
         reason: `Cada par Nv 2→3 reduz ~${surplus.l2MergePointCost.toFixed(2)} pts e adianta o prazo final.`,
         progress,
@@ -146,7 +147,7 @@ export function getNextAction(card, account) {
           nextLevel: lvl + 1,
           availablePairs: countPairs(inventory, lvl),
           badge: `POLÍTICA ${strategyMode}`,
-          title: `Fundir 2× ${card.name} Nv ${lvl} → 1× Nv ${lvl + 1}`,
+          title: `Fundir 2× ${displayName} Nv ${lvl} → 1× Nv ${lvl + 1}`,
           subtitle: `Fusão definida pela política fixa ${strategyMode} (grátis e 0 limite diário).`,
           reason: `Nível ${lvl} configurado como fusão (M) na política ${strategyMode}.`,
           progress,
@@ -198,7 +199,7 @@ export function getNextAction(card, account) {
       odds,
       lowSelinhos,
       badge: `ROLETAR • NÍVEL ${ROMAN_LEVELS[rollLevel]}`,
-      title: `Roletar 1× ${card.name} Nv ${rollLevel}`,
+      title: `Roletar 1× ${displayName} Nv ${rollLevel}`,
       subtitle: `Custo: ${odds.cost} selinhos • Sucesso: ${Math.round((odds.plus1 + odds.plus2) * 100)}% • Queda/Destruição: ${Math.round((odds.drop1 + odds.destroy) * 100)}%`,
       reason: isTopDownNote,
       progress,
@@ -223,7 +224,7 @@ export function getNextAction(card, account) {
     badge: 'PRECISA DE CÓPIAS',
     title: hasSingleMergeCards
       ? `Consiga +1 cópia Nv ${hasSingleMergeCards} (ou mude para Adaptativo/SSSS)`
-      : `Adicione novas cópias de ${card.name}`,
+      : `Adicione novas cópias de ${displayName}`,
     subtitle: hasSingleMergeCards
       ? `Na política ${strategyMode}, você tem 1 carta Nv ${hasSingleMergeCards} aguardando par para fusão. Adicione mais cópias ou troque a estratégia para roletar.`
       : `Você ainda precisa de ${progress.remainingNeeded}× Nv ${progress.goalCap} (estimativa: ~${needCount} cópias Nv 1). Use "+ Recebi Cartas" assim que fizer trocas!`,

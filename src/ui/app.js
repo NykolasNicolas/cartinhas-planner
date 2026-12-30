@@ -1,8 +1,11 @@
 import {
   MAX_LEVEL,
+  WILDCARD_MAX_LEVEL,
   ROULETTE_ODDS,
   STRATEGY_MODES,
-  ROMAN_LEVELS
+  ROMAN_LEVELS,
+  cardPoints,
+  requiredWildcardLevel
 } from '../engine/constants.js';
 import {
   computeGoalProgress,
@@ -70,6 +73,7 @@ const els = {
   formCardSeries: $('formCardSeries'),
   formTargetLevel: $('formTargetLevel'),
   formStrategyMode: $('formStrategyMode'),
+  formCardFoil: $('formCardFoil'),
   formInventorySection: $('formInventorySection'),
   formInventoryGrid: $('formInventoryGrid'),
   btnDeleteCard: $('btnDeleteCard'),
@@ -106,6 +110,7 @@ const els = {
   formObraTarget: $('formObraTarget'),
   formObraMode: $('formObraMode'),
   formObraStrategy: $('formObraStrategy'),
+  formObraFoil: $('formObraFoil'),
   formObraApplyWrap: $('formObraApplyWrap'),
   formObraApplyAll: $('formObraApplyAll'),
   formObraCreateSection: $('formObraCreateSection'),
@@ -263,7 +268,8 @@ function render(state, canUndo) {
     ? soloCards
         .map((c) => {
           const doneTag = c.inventory[c.targetLevel] >= 1 ? ' ✓' : '';
-          const label = c.series ? `${c.name} (${c.series}) → Nv ${c.targetLevel}${doneTag}` : `${c.name} → Nv ${c.targetLevel}${doneTag}`;
+          const foilTag = c.isFoil ? ' ✨ Foil' : '';
+          const label = c.series ? `${c.name}${foilTag} (${c.series}) → Nv ${c.targetLevel}${doneTag}` : `${c.name}${foilTag} → Nv ${c.targetLevel}${doneTag}`;
           return `<option value="${escapeHtml(c.id)}" ${c.id === activeCard?.id ? 'selected' : ''}>${escapeHtml(label)}</option>`;
         })
         .join('')
@@ -530,35 +536,47 @@ function renderNowTab(card, account, canUndo) {
   `;
   const invGridClass = rightLevels.length ? 'inv-grid' : 'inv-grid inv-grid-single';
 
-  // Seção opcional de coringas (só aparece se ativado na carta)
+  // Seção opcional de coringas (só aparece se ativado na carta; respeita regra Foil = Coringa +1 nível)
   let wildcardBarHtml = '';
   if (card.useWildcards) {
-    const wcButtons = [1, 2, 3, 4]
-      .filter((lvl) => (account.wildcards[lvl] || 0) > 0 && (card.inventory[lvl] || 0) > 0 && lvl < card.targetLevel)
-      .map(
-        (lvl) =>
-          `<button class="kpi-mini-btn" data-use-wc="${lvl}">Usar Coringa Nv ${lvl} (${account.wildcards[lvl]})</button>`
-      )
+    const wcButtons = [1, 2, 3, 4, 5]
+      .map((cardLvl) => {
+        const reqWc = requiredWildcardLevel(cardLvl, Boolean(card.isFoil));
+        if (reqWc === null) return null;
+        const wcQty = account.wildcards[reqWc] || 0;
+        if (wcQty < 1 || (card.inventory[cardLvl] || 0) < 1 || cardLvl >= card.targetLevel) return null;
+        return `<button class="kpi-mini-btn" data-use-wc="${cardLvl}">Nv ${cardLvl} + Cor. ${reqWc} → Nv ${cardLvl + 1} (${wcQty})</button>`;
+      })
+      .filter(Boolean)
       .join('');
+    const wcRuleNote = card.isFoil
+      ? 'Foil: exige Coringa +1 nível (máx. Nv 4 + Cor. 5 → Nv 5)'
+      : 'Normal: Coringa mesmo nível (máx. Nv 5 + Cor. 5 → Nv 6)';
     wildcardBarHtml = `
       <div class="card">
         <div class="card-header" style="margin-bottom:6px;">
           <h3 class="card-title">Coringas ativos nesta carta</h3>
-          <span class="muted-text">1 carta + 1 coringa → +1 nível</span>
+          <span class="muted-text" style="font-size:11px;">${wcRuleNote}</span>
         </div>
-        <div class="kpi-inline-btns">
-          ${wcButtons || '<span class="muted-text">Nenhum coringa disponível para os níveis atuais no estoque.</span>'}
+        <div class="kpi-inline-btns" style="flex-wrap:wrap;">
+          ${wcButtons || '<span class="muted-text">Nenhum coringa elegível disponível para os níveis atuais no estoque.</span>'}
         </div>
       </div>
     `;
   }
 
+  const highestPtsLabel =
+    highestOwned > 0
+      ? `Nv ${highestOwned} (${fmtNum(cardPoints(highestOwned, Boolean(card.isFoil)))} pts)`
+      : 'Nenhuma';
+
   els.mainContent.innerHTML = `
     <!-- Progresso da Carta -->
     <section class="card">
       <div class="progress-top">
-        <div>
+        <div class="progress-title-wrap">
           <span class="progress-name">${escapeHtml(card.name)}</span>
+          ${card.isFoil ? '<span class="foil-badge">✨ Foil</span>' : ''}
           ${card.series ? `<span class="progress-series">• ${escapeHtml(card.series)}</span>` : ''}
         </div>
         <span class="progress-goal">Meta: Nv ${card.targetLevel}</span>
@@ -568,7 +586,7 @@ function renderNowTab(card, account, canUndo) {
       </div>
       <div class="progress-sub">
         <span>${progress.ownedAtGoal} / ${progress.totalNeeded} × Nv ${progress.goalCap} (${fmtNum(progress.progressPct, 1)}%)</span>
-        <span>Maior carta: ${highestOwned > 0 ? `Nv ${highestOwned}` : 'Nenhuma'}</span>
+        <span>Maior carta: ${highestPtsLabel}</span>
       </div>
     </section>
 
@@ -717,8 +735,9 @@ function renderNowTab(card, account, canUndo) {
   els.mainContent.querySelectorAll('[data-use-wc]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const lvl = Number(btn.dataset.useWc);
+      const reqWc = requiredWildcardLevel(lvl, Boolean(card.isFoil));
       const ok = await store.useWildcardMerge(card.id, lvl);
-      if (ok) showToast(`Coringa Nv ${lvl} usado → +1 Nv ${lvl + 1}!`);
+      if (ok) showToast(`Coringa Nv ${reqWc} usado: Nv ${lvl} → Nv ${lvl + 1}!`);
     });
   });
 }
@@ -954,14 +973,14 @@ function renderEconomyTab(card, account) {
 
     <section class="card">
       <div class="card-header">
-        <h3 class="card-title">Coringas (Opcional)</h3>
+        <h3 class="card-title">Coringas (Opcional • Nv 1 a 5)</h3>
       </div>
       <div class="switch-row">
-        <span class="muted-text">Habilitar uso de Coringas em <strong>${escapeHtml(card.name)}</strong> (desativado por padrão)</span>
+        <span class="muted-text">Habilitar uso de Coringas em <strong>${escapeHtml(card.name)}</strong>${card.isFoil ? ' (Foil)' : ''}</span>
         <input id="chkUseWildcards" type="checkbox" ${card.useWildcards ? 'checked' : ''} />
       </div>
-      <div class="mini-inv-grid" style="grid-template-columns:repeat(4,1fr);margin-top:8px;">
-        ${[1, 2, 3, 4]
+      <div class="mini-inv-grid" style="grid-template-columns:repeat(5,1fr);margin-top:8px;">
+        ${Array.from({ length: WILDCARD_MAX_LEVEL }, (_, i) => i + 1)
           .map(
             (lvl) => `
             <div class="mini-inv-cell">
@@ -971,6 +990,9 @@ function renderEconomyTab(card, account) {
           )
           .join('')}
       </div>
+      <p class="muted-text" style="font-size:11px;margin-top:4px;">
+        Normal: Nv k + Coringa k → Nv k+1 (até Nv 5→6). <strong>Foil:</strong> exige Coringa +1 nível (até Nv 4 + Cor. 5 → Nv 5; não existe Coringa 6).
+      </p>
     </section>
 
     <section class="card">
@@ -1175,6 +1197,7 @@ function openObraModal(obraToEdit = null) {
   els.formObraTarget.value = String(isEdit ? obraToEdit.targetLevel : 10);
   els.formObraMode.value = isEdit ? obraToEdit.mode : 'FOCUS_ONE';
   els.formObraStrategy.value = isEdit ? obraToEdit.strategyMode : 'ADAPTIVE';
+  els.formObraFoil.checked = isEdit ? Boolean(obraToEdit.isFoil) : false;
   els.formObraApplyAll.checked = true;
 
   els.btnDeleteObra.classList.toggle('hidden', !isEdit);
@@ -1239,6 +1262,7 @@ function openCardModal(cardToEdit = null) {
   els.formCardSeries.value = isEdit ? cardToEdit.series : '';
   els.formTargetLevel.value = String(isEdit ? cardToEdit.targetLevel : 10);
   els.formStrategyMode.value = isEdit ? cardToEdit.strategyMode : 'ADAPTIVE';
+  els.formCardFoil.checked = isEdit ? Boolean(cardToEdit.isFoil) : false;
 
   els.btnDeleteCard.classList.toggle('hidden', !isEdit);
   els.formInventorySection.classList.toggle('hidden', isEdit);
@@ -1427,6 +1451,7 @@ els.obraForm.addEventListener('submit', async (e) => {
   const targetLevel = Number(els.formObraTarget.value);
   const mode = els.formObraMode.value;
   const strategyMode = els.formObraStrategy.value;
+  const isFoil = els.formObraFoil.checked;
 
   if (id) {
     const applyAll = els.formObraApplyAll.checked;
@@ -1435,8 +1460,10 @@ els.obraForm.addEventListener('submit', async (e) => {
       targetLevel,
       mode,
       strategyMode,
+      isFoil,
       applyTargetToCards: applyAll,
-      applyStrategyToCards: applyAll
+      applyStrategyToCards: applyAll,
+      applyFoilToCards: applyAll
     });
     showToast(`Obra "${name}" atualizada.`);
   } else {
@@ -1444,7 +1471,7 @@ els.obraForm.addEventListener('submit', async (e) => {
       (el) => el.value
     );
     const newCardNames = parseLines(els.formObraNewCards.value);
-    await store.createObra({ name, targetLevel, mode, strategyMode, newCardNames, existingCardIds });
+    await store.createObra({ name, targetLevel, mode, strategyMode, isFoil, newCardNames, existingCardIds });
     const total = existingCardIds.length + newCardNames.length;
     showToast(`Obra "${name}" criada com ${total} personagem(ns)!`);
   }
@@ -1511,7 +1538,8 @@ els.cardForm.addEventListener('submit', async (e) => {
     name,
     series: els.formCardSeries.value.trim(),
     targetLevel: Number(els.formTargetLevel.value),
-    strategyMode: els.formStrategyMode.value
+    strategyMode: els.formStrategyMode.value,
+    isFoil: els.formCardFoil.checked
   };
 
   if (id) {

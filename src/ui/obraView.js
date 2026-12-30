@@ -1,6 +1,14 @@
 // Renderização das abas do Modo Obra (Agora, Estratégia e Economia & Histórico).
 
-import { MAX_LEVEL, STRATEGY_MODES, ROMAN_LEVELS, ROULETTE_ODDS } from '../engine/constants.js';
+import {
+  MAX_LEVEL,
+  WILDCARD_MAX_LEVEL,
+  STRATEGY_MODES,
+  ROMAN_LEVELS,
+  ROULETTE_ODDS,
+  cardPoints,
+  requiredWildcardLevel
+} from '../engine/constants.js';
 import { evaluatePolicy, computeGoalProgress, computeSurplusMetrics } from '../engine/markov.js';
 import { runMonteCarlo } from '../engine/montecarlo.js';
 import {
@@ -263,6 +271,18 @@ export function renderObraNowTab(mainEl, obra, cards, account, canUndo, ctx) {
       const activeLvl =
         isCurrentTarget && (action.type === 'ROLL' || action.type === 'MERGE') ? action.level : null;
 
+      // Botões rápidos de coringa dentro do estoque expandido da carta (se tiver coringa elegível)
+      const inlineWcButtons = [1, 2, 3, 4, 5]
+        .map((cardLvl) => {
+          const reqWc = requiredWildcardLevel(cardLvl, Boolean(card.isFoil));
+          if (reqWc === null) return null;
+          const wcQty = account.wildcards[reqWc] || 0;
+          if (wcQty < 1 || (card.inventory[cardLvl] || 0) < 1 || cardLvl >= card.targetLevel) return null;
+          return `<button class="kpi-mini-btn" data-obra-use-wc="${cardLvl}" data-cid="${card.id}">Nv ${cardLvl}+Cor.${reqWc}→Nv ${cardLvl + 1} (${wcQty})</button>`;
+        })
+        .filter(Boolean)
+        .join('');
+
       return `
         <div class="roster-item ${isCurrentTarget ? 'is-focused' : ''} ${progress.alreadyCompleted ? 'is-done' : ''}" draggable="true" data-drag-cid="${card.id}" data-drag-idx="${idx}">
           <div class="roster-top">
@@ -270,6 +290,7 @@ export function renderObraNowTab(mainEl, obra, cards, account, canUndo, ctx) {
               <span class="drag-handle" title="Arraste para reordenar" aria-label="Arrastar">⋮⋮</span>
               <span class="roster-rank">#${idx + 1}</span>
               <span class="roster-name" title="${escapeHtml(card.name)}">${escapeHtml(card.name)}</span>
+              ${card.isFoil ? '<span class="foil-badge">Foil</span>' : ''}
               ${focusTag}
             </div>
             <div class="roster-actions">
@@ -295,6 +316,11 @@ export function renderObraNowTab(mainEl, obra, cards, account, canUndo, ctx) {
                   <button class="btn-danger btn-sm" data-obra-remove-card="${card.id}">Mover p/ Solo</button>
                 </div>
               </div>
+              ${
+                inlineWcButtons
+                  ? `<div class="kpi-inline-btns" style="flex-wrap:wrap;margin:0 0 7px;">${inlineWcButtons}</div>`
+                  : ''
+              }
               ${renderCardInvGridHtml(card, activeLvl)}
             </div>
           `
@@ -327,11 +353,17 @@ export function renderObraNowTab(mainEl, obra, cards, account, canUndo, ctx) {
             ? 'Fusão 1→2 segura liberada!'
             : `Faltam ${fmtNum(Math.max(0, surplusGap), 1)} pts p/ fundir 1→2`;
 
+    const highestFocusLabel =
+      focusHighestOwned > 0
+        ? `Nv ${focusHighestOwned} (${fmtNum(cardPoints(focusHighestOwned, Boolean(targetCard.isFoil)))} pts)`
+        : 'Nenhuma';
+
     progressHeaderHtml = `
       <div class="progress-top">
         <div class="progress-title-wrap">
           ${swapBtnHtml}
           <span class="progress-name">${escapeHtml(targetCard.name)}</span>
+          ${targetCard.isFoil ? '<span class="foil-badge">✨ Foil</span>' : ''}
           <span class="progress-series">• em foco (${escapeHtml(obra.name)})</span>
         </div>
         <span class="progress-goal">Meta: Nv ${targetCard.targetLevel}</span>
@@ -341,7 +373,7 @@ export function renderObraNowTab(mainEl, obra, cards, account, canUndo, ctx) {
       </div>
       <div class="progress-sub">
         <span>${focusProgress.ownedAtGoal} / ${focusProgress.totalNeeded} × Nv ${focusProgress.goalCap} (${fmtNum(focusProgress.progressPct, 1)}%)</span>
-        <span>Maior carta: ${focusHighestOwned > 0 ? `Nv ${focusHighestOwned}` : 'Nenhuma'}</span>
+        <span>Maior carta: ${highestFocusLabel}</span>
       </div>
     `;
 
@@ -370,6 +402,7 @@ export function renderObraNowTab(mainEl, obra, cards, account, canUndo, ctx) {
         <div class="progress-title-wrap">
           ${swapBtnHtml}
           <span class="progress-name">${escapeHtml(obra.name)}</span>
+          ${obra.isFoil ? '<span class="foil-badge">✨ Foil</span>' : ''}
           <span class="progress-series">• ${obraProg.completedCount}/${obraProg.totalCards} cartas concluídas</span>
         </div>
         <span class="progress-goal">Meta: Nv ${obra.targetLevel}</span>
@@ -715,6 +748,17 @@ export function renderObraNowTab(mainEl, obra, cards, account, canUndo, ctx) {
       store.setInventoryLevel(inp.dataset.cid, Number(inp.dataset.obraInvInput), val);
     });
   });
+
+  mainEl.querySelectorAll('[data-obra-use-wc]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const cid = btn.dataset.cid;
+      const lvl = Number(btn.dataset.obraUseWc);
+      const c = cards.find((x) => x.id === cid);
+      const reqWc = requiredWildcardLevel(lvl, Boolean(c?.isFoil));
+      const ok = await store.useWildcardMerge(cid, lvl);
+      if (ok) showToast(`${c?.name || ''}: Coringa Nv ${reqWc} usado → Nv ${lvl + 1}!`);
+    });
+  });
 }
 
 export function renderObraStrategyTab(mainEl, obra, cards, account, ctx) {
@@ -1011,6 +1055,26 @@ export function renderObraEconomyTab(mainEl, obra, cards, account, ctx) {
 
     <section class="card">
       <div class="card-header">
+        <h3 class="card-title">Coringas da Conta (Nv 1 a 5)</h3>
+      </div>
+      <div class="mini-inv-grid" style="grid-template-columns:repeat(5,1fr);margin-top:4px;">
+        ${Array.from({ length: WILDCARD_MAX_LEVEL }, (_, i) => i + 1)
+          .map(
+            (lvl) => `
+            <div class="mini-inv-cell">
+              <span>Cor. Nv ${lvl}</span>
+              <input type="number" min="0" value="${account.wildcards[lvl] || 0}" data-obra-wc-input="${lvl}" />
+            </div>`
+          )
+          .join('')}
+      </div>
+      <p class="muted-text" style="font-size:11px;margin-top:4px;">
+        Normal: Nv k + Coringa k → Nv k+1 (até Nv 5→6). <strong>Foil:</strong> exige Coringa +1 nível (até Nv 4 + Cor. 5 → Nv 5; não existe Coringa 6).
+      </p>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
         <h3 class="card-title">Sorte Real na Obra (${escapeHtml(obra.name)})</h3>
         <span class="muted-text">${totalSpins} giros • ${totalMerges} fusões</span>
       </div>
@@ -1078,6 +1142,12 @@ export function renderObraEconomyTab(mainEl, obra, cards, account, ctx) {
   });
   document.getElementById('inpWindowsDay')?.addEventListener('change', (e) => {
     store.updateAccount({ windowsPerDay: Number(e.target.value) });
+  });
+  mainEl.querySelectorAll('[data-obra-wc-input]').forEach((inp) => {
+    inp.addEventListener('change', () => {
+      const lvl = Number(inp.dataset.obraWcInput);
+      store.updateAccount({ wildcards: { [lvl]: Number(inp.value) } });
+    });
   });
   document.getElementById('btnCopyUrlEcon')?.addEventListener('click', copyVivaldiUrl);
   document.getElementById('btnExportJson')?.addEventListener('click', exportBackup);

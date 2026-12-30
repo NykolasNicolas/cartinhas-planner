@@ -3,6 +3,7 @@
 export const MIN_LEVEL = 1;
 export const MAX_LEVEL = 10;
 export const ROULETTE_MAX_LEVEL = 4; // Só é possível roletar níveis 1, 2, 3 e 4 (Nv 5+ apenas fusão 2->1)
+export const WILDCARD_MAX_LEVEL = 5; // Coringas existem nos níveis 1, 2, 3, 4 e 5
 
 export const DEFAULT_DAILY_LIMIT = 6;
 export const DEFAULT_SELINHOS_PER_WINDOW = 5100;
@@ -175,9 +176,23 @@ export function emptyInventory() {
   return { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, 7: 0, 8: 0, 9: 0, 10: 0 };
 }
 
-export function cardPoints(level) {
-  // Progressão estrutural do cartinha.net: 3^(k-1)
-  return Math.pow(3, level - 1);
+export function cardPoints(level, isFoil = false) {
+  // Progressão estrutural do cartinha.net: 3^(k-1); cartas Foil valem o dobro (2 * 3^(k-1))
+  return Math.pow(3, level - 1) * (isFoil ? 2 : 1);
+}
+
+/**
+ * Nível de Coringa exigido para evoluir 1 carta de `cardLevel` -> `cardLevel + 1`.
+ * - Normal: exige Coringa do mesmo nível (`cardLevel`), máximo Nv 5 + Coringa 5 -> Nv 6.
+ * - Foil: exige Coringa 1 nível acima (`cardLevel + 1`), máximo Nv 4 + Coringa 5 -> Nv 5
+ *   (pois não existe Coringa Nível 6).
+ * Retorna `null` quando o nível não pode ser upado com coringa.
+ */
+export function requiredWildcardLevel(cardLevel, isFoil = false) {
+  const lvl = Number(cardLevel);
+  if (!Number.isInteger(lvl) || lvl < 1 || lvl >= MAX_LEVEL) return null;
+  const needed = isFoil ? lvl + 1 : lvl;
+  return needed <= WILDCARD_MAX_LEVEL ? needed : null;
 }
 
 // Exemplo opcional pronto baseado no PDF da conversa anterior
@@ -187,6 +202,7 @@ export function createClaireAokiTemplate() {
     series: 'Gleipnir',
     targetLevel: 10,
     strategyMode: 'ADAPTIVE',
+    isFoil: false,
     useWildcards: false,
     inventory: {
       1: 1,

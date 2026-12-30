@@ -14,7 +14,7 @@
   <h1>Cartinhas Planner — Automated Verification</h1>
   <pre id="out">Running tests...</pre>
   <script type="module">
-    import { createClaireAokiTemplate } from '../src/engine/constants.js';
+    import { createClaireAokiTemplate, cardPoints, requiredWildcardLevel } from '../src/engine/constants.js';
     import {
       solvePolicyMetrics,
       computeGoalProgress,
@@ -224,6 +224,33 @@
       assert('Modo Carta (Solo) mostra apenas cartas fora de obras (Joji)',
         solos.length === 1 && solos[0].id === jojiId,
         solos.map((c) => c.name).join(', '));
+
+      // 10. Validar Foil (2x pontos) e Regra de Coringas Nv 1..5 (Normal vs Foil)
+      assert('Pontuação Normal vs Foil: Nv1 (1 vs 2) e Nv4 (27 vs 54)',
+        cardPoints(1, false) === 1 && cardPoints(1, true) === 2 && cardPoints(4, false) === 27 && cardPoints(4, true) === 54);
+      assert('Coringa Normal: Nv 5 exige Cor. 5; Nv 6 retorna null',
+        requiredWildcardLevel(5, false) === 5 && requiredWildcardLevel(6, false) === null);
+      assert('Coringa Foil: Nv 1 exige Cor. 2; Nv 4 exige Cor. 5; Nv 5 retorna null',
+        requiredWildcardLevel(1, true) === 2 && requiredWildcardLevel(4, true) === 5 && requiredWildcardLevel(5, true) === null);
+
+      localStorage.removeItem('cartinhas_planner_state_v1');
+      const storeFoil = new PlannerStore();
+      await storeFoil.init();
+      await storeFoil.updateAccount({ wildcards: { 1: 0, 2: 0, 3: 0, 4: 1, 5: 2 } });
+      const normId = await storeFoil.createCard({ name: 'Normal Test', targetLevel: 10, isFoil: false, inventory: { 5: 1 } });
+      const foilId = await storeFoil.createCard({ name: 'Foil Test', targetLevel: 10, isFoil: true, inventory: { 4: 1, 5: 1 } });
+
+      const okNormL5 = await storeFoil.useWildcardMerge(normId, 5);
+      const normCard = storeFoil.state.cards.find((c) => c.id === normId);
+      assert('Normal Nv 5 + Coringa 5 -> Nv 6 funciona', okNormL5 && normCard.inventory[5] === 0 && normCard.inventory[6] === 1 && storeFoil.state.account.wildcards[5] === 1);
+
+      const okFoilL5Blocked = await storeFoil.useWildcardMerge(foilId, 5);
+      assert('Foil Nv 5 com Coringa 5 é bloqueado (exigiria Coringa 6)', !okFoilL5Blocked && storeFoil.state.account.wildcards[5] === 1);
+
+      const okFoilL4 = await storeFoil.useWildcardMerge(foilId, 4);
+      const foilCard = storeFoil.state.cards.find((c) => c.id === foilId);
+      assert('Foil Nv 4 + Coringa 5 -> Foil Nv 5 consome Coringa 5 (não Coringa 4)',
+        okFoilL4 && foilCard.inventory[4] === 0 && foilCard.inventory[5] === 2 && storeFoil.state.account.wildcards[5] === 0 && storeFoil.state.account.wildcards[4] === 1);
 
       // Limpa localStorage de teste
       localStorage.removeItem('cartinhas_planner_state_v1');

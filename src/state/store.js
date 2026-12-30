@@ -6,6 +6,8 @@ import {
   DEFAULT_SELINHOS_PER_WINDOW,
   DEFAULT_WINDOWS_PER_DAY,
   ROULETTE_ODDS,
+  WILDCARD_MAX_LEVEL,
+  requiredWildcardLevel,
   emptyInventory,
   createClaireAokiTemplate
 } from '../engine/constants.js';
@@ -83,6 +85,7 @@ function buildCardObject(input = {}) {
     series: String(input.series || '').trim(),
     targetLevel,
     strategyMode: input.strategyMode || 'ADAPTIVE',
+    isFoil: Boolean(input.isFoil),
     useWildcards: Boolean(input.useWildcards),
     inventory: inv,
     stats: normalizeStats(input.stats),
@@ -112,6 +115,7 @@ function buildObraObject(input = {}, validCardIds = null) {
     targetLevel,
     mode,
     strategyMode: input.strategyMode || 'ADAPTIVE',
+    isFoil: Boolean(input.isFoil),
     cardIds,
     focusCardId,
     createdAt: input.createdAt || now
@@ -132,7 +136,7 @@ export function createDefaultState() {
       trackSelinhos: true,
       theme: 'dark',
       rosterPinned: false,
-      wildcards: { 1: 0, 2: 0, 3: 0, 4: 0 }
+      wildcards: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 }
     },
     cards: [],
     activeCardId: null,
@@ -160,7 +164,8 @@ function normalizeState(raw) {
       1: Math.max(0, Math.floor(Number(acc.wildcards?.[1]) || 0)),
       2: Math.max(0, Math.floor(Number(acc.wildcards?.[2]) || 0)),
       3: Math.max(0, Math.floor(Number(acc.wildcards?.[3]) || 0)),
-      4: Math.max(0, Math.floor(Number(acc.wildcards?.[4]) || 0))
+      4: Math.max(0, Math.floor(Number(acc.wildcards?.[4]) || 0)),
+      5: Math.max(0, Math.floor(Number(acc.wildcards?.[5]) || 0))
     }
   };
 
@@ -315,11 +320,12 @@ export class PlannerStore {
     });
   }
 
-  async createObra({ name, targetLevel = 10, mode = 'FOCUS_ONE', strategyMode = 'ADAPTIVE', newCardNames = [], existingCardIds = [] }) {
+  async createObra({ name, targetLevel = 10, mode = 'FOCUS_ONE', strategyMode = 'ADAPTIVE', isFoil = false, newCardNames = [], existingCardIds = [] }) {
     let createdId = null;
     await this._commit((st) => {
       const cleanName = String(name || 'Nova Obra').trim() || 'Nova Obra';
       const tgt = Math.max(2, Math.min(10, Math.floor(Number(targetLevel) || 10)));
+      const foilFlag = Boolean(isFoil);
       const cardIds = [];
 
       // Vincula cartas já cadastradas selecionadas
@@ -339,7 +345,8 @@ export class PlannerStore {
           name: cname,
           series: cleanName,
           targetLevel: tgt,
-          strategyMode: strategyMode || 'ADAPTIVE'
+          strategyMode: strategyMode || 'ADAPTIVE',
+          isFoil: foilFlag
         });
         st.cards.push(card);
         cardIds.push(card.id);
@@ -350,6 +357,7 @@ export class PlannerStore {
         targetLevel: tgt,
         mode,
         strategyMode,
+        isFoil: foilFlag,
         cardIds,
         focusCardId: cardIds[0] || null
       });
@@ -394,6 +402,15 @@ export class PlannerStore {
           }
         }
       }
+      if (patch.isFoil !== undefined) {
+        obra.isFoil = Boolean(patch.isFoil);
+        if (patch.applyFoilToCards) {
+          for (const cid of obra.cardIds) {
+            const c = st.cards.find((x) => x.id === cid);
+            if (c) c.isFoil = obra.isFoil;
+          }
+        }
+      }
       if (patch.focusCardId !== undefined) {
         obra.focusCardId = obra.cardIds.includes(patch.focusCardId) ? patch.focusCardId : (obra.cardIds[0] || null);
       }
@@ -418,7 +435,8 @@ export class PlannerStore {
           name: cname,
           series: obra.name,
           targetLevel: obra.targetLevel,
-          strategyMode: obra.strategyMode
+          strategyMode: obra.strategyMode,
+          isFoil: Boolean(obra.isFoil)
         });
         st.cards.push(card);
         obra.cardIds.push(card.id);
@@ -582,6 +600,7 @@ export class PlannerStore {
         card.targetLevel = Math.max(2, Math.min(10, Math.floor(Number(patch.targetLevel) || 10)));
       }
       if (patch.strategyMode !== undefined) card.strategyMode = patch.strategyMode;
+      if (patch.isFoil !== undefined) card.isFoil = Boolean(patch.isFoil);
       if (patch.useWildcards !== undefined) card.useWildcards = Boolean(patch.useWildcards);
       card.completedAt = card.inventory[card.targetLevel] >= 1 ? (card.completedAt || Date.now()) : null;
     }, 'Editar configurações da carta');
@@ -769,31 +788,35 @@ export class PlannerStore {
     return ok;
   }
 
-  async useWildcardMerge(cardId, level) {
-    const lvl = Number(level);
-    if (lvl < 1 || lvl > 4) return false;
+  async useWildcardMerge(cardId, cardLevel) {
+    const lvl = Number(cardLevel);
+    if (lvl < 1 || lvl >= 10) return false;
 
     let ok = false;
     await this._commit((st) => {
       const card = st.cards.find((c) => c.id === cardId);
       if (!card) return;
+      const wcLvl = requiredWildcardLevel(lvl, Boolean(card.isFoil));
+      if (wcLvl === null) return;
       if ((card.inventory[lvl] || 0) < 1) return;
-      if ((st.account.wildcards[lvl] || 0) < 1) return;
+      if ((st.account.wildcards[wcLvl] || 0) < 1) return;
 
       ok = true;
       card.inventory[lvl]--;
-      st.account.wildcards[lvl]--;
+      st.account.wildcards[wcLvl]--;
       card.inventory[lvl + 1] = (card.inventory[lvl + 1] || 0) + 1;
       card.stats.wildcardsUsed++;
+      const foilTag = card.isFoil ? ' Foil' : '';
       card.history.unshift({
         ts: Date.now(),
         kind: 'WILDCARD',
         level: lvl,
-        text: `Coringa Nv ${lvl}: 1× Nv ${lvl} + 1× Coringa → 1× Nv ${lvl + 1}`
+        wildcardLevel: wcLvl,
+        text: `Coringa Nv ${wcLvl}: 1×${foilTag} Nv ${lvl} + 1× Coringa Nv ${wcLvl} → 1×${foilTag} Nv ${lvl + 1}`
       });
       card.history = card.history.slice(0, MAX_HISTORY_ENTRIES);
       card.completedAt = card.inventory[card.targetLevel] >= 1 ? (card.completedAt || Date.now()) : null;
-    }, `Usar Coringa Nv ${lvl}`);
+    }, `Usar Coringa na carta Nv ${lvl}`);
 
     return ok;
   }
@@ -809,7 +832,7 @@ export class PlannerStore {
       if (patch.theme !== undefined) st.account.theme = patch.theme === 'light' ? 'light' : 'dark';
       if (patch.rosterPinned !== undefined) st.account.rosterPinned = Boolean(patch.rosterPinned);
       if (patch.wildcards && typeof patch.wildcards === 'object') {
-        for (let lvl = 1; lvl <= 4; lvl++) {
+        for (let lvl = 1; lvl <= WILDCARD_MAX_LEVEL; lvl++) {
           if (patch.wildcards[lvl] !== undefined) {
             st.account.wildcards[lvl] = Math.max(0, Math.floor(Number(patch.wildcards[lvl]) || 0));
           }
