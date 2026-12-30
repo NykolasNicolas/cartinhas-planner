@@ -164,7 +164,6 @@ export function getNextAction(card, account) {
       badge: `LIMITE DIÁRIO (${upgradesUsedToday}/${dailyLimit})`,
       title: 'Limite diário de upgrades atingido!',
       subtitle: 'Você já completou os upgrades bem-sucedidos de hoje. Aproveite para trocar mais cópias e clique em "Novo Dia" após o reset.',
-      reason: 'Fusões gratuitas continuam liberadas a qualquer momento, mas roletas bem-sucedidas só voltam no próximo dia.',
       progress,
       surplus
     };
@@ -226,8 +225,8 @@ export function getNextAction(card, account) {
       ? `Consiga +1 cópia Nv ${hasSingleMergeCards} (ou mude para Adaptativo/SSSS)`
       : `Adicione novas cópias de ${displayName}`,
     subtitle: hasSingleMergeCards
-      ? `Na política ${strategyMode}, você tem 1 carta Nv ${hasSingleMergeCards} aguardando par para fusão. Adicione mais cópias ou troque a estratégia para roletar.`
-      : `Você ainda precisa de ${progress.remainingNeeded}× Nv ${progress.goalCap} (estimativa: ~${needCount} cópias Nv 1). Use "+ Recebi Cartas" assim que fizer trocas!`,
+      ? `Na política ${strategyMode}, você tem 1 carta Nv ${hasSingleMergeCards} aguardando par para fusão. Adicione mais cópias no inventário ou troque a estratégia para roletar.`
+      : `Você ainda precisa de ${progress.remainingNeeded}× Nv ${progress.goalCap} (estimativa: ~${needCount} cópias Nv 1). Atualize seu estoque no inventário assim que fizer trocas!`,
     reason: 'Nenhuma carta elegível para roleta ou fusão no estoque atual.',
     progress,
     surplus

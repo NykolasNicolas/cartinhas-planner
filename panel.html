@@ -15,6 +15,7 @@
         <div class="brand-text">
           <div class="brand-title-row">
             <h1>Cartinhas Planner</h1>
+            <button id="versionBadge" class="version-pill" type="button" title="Versão instalada da extensão">v1.1.2</button>
             <span class="pill-safe" title="Extensão 100% manual e isolada: zero acesso ou leitura do cartinha.net">100% Manual</span>
           </div>
         </div>
@@ -22,24 +23,9 @@
 
       <div class="topbar-actions">
         <button id="btnThemeToggle" class="icon-btn" title="Alternar modo claro/escuro" aria-label="Alternar tema">☀</button>
-        <button id="btnUndoTop" class="icon-btn" title="Desfazer última ação" disabled>↶</button>
-        <button id="btnCopyVivaldi" class="icon-btn" title="Copiar URL para fixar no Painel Web do Vivaldi">📌</button>
-        <button id="btnOpenTab" class="icon-btn" title="Abrir em aba inteira">🗖</button>
+        <button id="btnOpenTab" class="icon-btn" title="Abrir em aba inteira" aria-label="Abrir em aba inteira">🗖</button>
       </div>
     </header>
-
-    <!-- Banner de nova atualização (exibido somente quando há versão mais nova no GitHub Releases) -->
-    <section id="updateBanner" class="update-banner hidden" role="region" aria-label="Atualização disponível">
-      <div class="update-banner-text">
-        <strong id="updateBannerTitle">Nova atualização disponível</strong>
-        <span id="updateBannerSub" class="muted-text">Baixe o pacote mais recente e atualize em 2 cliques.</span>
-      </div>
-      <div class="update-banner-actions">
-        <button id="btnDownloadUpdate" class="btn-success btn-sm">Baixar (.zip)</button>
-        <button id="btnHowToUpdate" class="btn-ghost btn-sm">Como atualizar</button>
-        <button id="btnDismissUpdate" class="icon-btn" title="Ocultar aviso desta versão" aria-label="Fechar aviso">✕</button>
-      </div>
-    </section>
 
     <!-- Seletor de Modo (Carta / Obra) e item ativo -->
     <section id="cardBar" class="card-bar hidden">
@@ -100,8 +86,8 @@
             <select id="formTargetLevel"></select>
           </div>
         </div>
-        <div class="form-row">
-          <label for="formStrategyMode">Estratégia</label>
+        <div id="formStrategyRow" class="form-row">
+          <label for="formStrategyMode">Estratégia Inicial</label>
           <select id="formStrategyMode"></select>
         </div>
         <div class="switch-row foil-switch-row">
@@ -122,30 +108,6 @@
           <div class="spacer"></div>
           <button type="button" id="btnCancelCardModal" class="btn-ghost">Cancelar</button>
           <button type="submit" class="btn-primary">Salvar Carta</button>
-        </div>
-      </form>
-    </div>
-  </div>
-
-  <!-- Modal: Recebi Cartas (Troca / Drop) -->
-  <div id="batchModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
-    <div class="modal-card">
-      <div class="modal-header">
-        <h2>+ Recebi Cartas (Troca / Drop)</h2>
-        <button id="btnCloseBatchModal" class="icon-btn" aria-label="Fechar">✕</button>
-      </div>
-      <form id="batchForm" class="modal-body">
-        <p class="muted-text">Informe quantas cópias novas você ganhou ou trocou para atualizar o prazo automaticamente.</p>
-        <div id="batchGrid" class="mini-inv-grid"></div>
-        <div class="form-row">
-          <label for="batchNote">Observação (opcional)</label>
-          <input id="batchNote" type="text" placeholder="Ex.: Trocas de hoje" maxlength="50" />
-        </div>
-        <div id="batchImpactPreview" class="impact-preview hidden"></div>
-        <div class="modal-footer">
-          <div class="spacer"></div>
-          <button type="button" id="btnCancelBatchModal" class="btn-ghost">Cancelar</button>
-          <button type="submit" class="btn-success">Adicionar ao Estoque</button>
         </div>
       </form>
     </div>
@@ -204,8 +166,8 @@
             </select>
           </div>
         </div>
-        <div class="form-row">
-          <label for="formObraStrategy">Estratégia Padrão</label>
+        <div id="formObraStrategyRow" class="form-row">
+          <label for="formObraStrategy">Estratégia Inicial</label>
           <select id="formObraStrategy"></select>
         </div>
         <div class="switch-row foil-switch-row">
@@ -217,7 +179,7 @@
         </div>
 
         <div id="formObraApplyWrap" class="switch-row hidden">
-          <span class="muted-text">Aplicar nível alvo, estratégia e Foil em todas as cartas da obra</span>
+          <span class="muted-text">Aplicar nível alvo e Foil em todas as cartas da obra</span>
           <input id="formObraApplyAll" type="checkbox" checked />
         </div>
 

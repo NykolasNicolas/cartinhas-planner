@@ -9,13 +9,25 @@ import {
   cardPoints,
   requiredWildcardLevel
 } from '../engine/constants.js';
-import { evaluatePolicy, computeGoalProgress, computeSurplusMetrics } from '../engine/markov.js';
-import { runMonteCarlo } from '../engine/montecarlo.js';
+import {
+  evaluatePolicy,
+  computeGoalProgress,
+  computeSurplusMetrics,
+  computePureFusionMissingL1,
+  computeFrontier,
+  interpolateDaysForExtraBudget,
+  solveExtraBudgetForTargetDays,
+  solveExtraBudgetForTargetSelinhos
+} from '../engine/markov.js';
+import { runMonteCarlo, probabilityWithinBudget } from '../engine/montecarlo.js';
 import {
   computeObraProgress,
+  computeObraPureFusionMissingL1,
   computeObraFrontier,
   evaluateObraPolicy,
   interpolateObraDaysForExtraBudget,
+  solveObraExtraBudgetForTargetDays,
+  solveObraExtraBudgetForTargetSelinhos,
   runObraMonteCarlo,
   getObraNextAction,
   computeRecommendedObraOrder
@@ -26,8 +38,12 @@ let obraMcCacheKey = null;
 let obraMcCacheResult = null;
 let focusCardMcKey = null;
 let focusCardMcResult = null;
+let focusCardSsssKey = null;
+let focusCardSsssResult = null;
 let obraSimSlider = 50;
+let focusCardSimSlider = 20;
 let rosterOpenSession = null; // null = segue account.rosterPinned; true/false = estado manual na sessão
+let obraWildcardsOpen = false; // recolhido por padrão na aba Agora
 let showFocusCardProgress = false; // alterna entre progresso da Obra e da carta em foco (somente em FOCUS_ONE)
 const expandedCardIds = new Set();
 
@@ -49,6 +65,55 @@ function getCachedFocusCardMc(card, account) {
     });
   }
   return focusCardMcResult;
+}
+
+function getCachedFocusCardSsssMc(card, account) {
+  const invStr = Array.from({ length: 10 }, (_, i) => card.inventory[i + 1] || 0).join(',');
+  const key = `${card.id}|${card.targetLevel}|SSSS|${account.dailyLimit}|${account.upgradesUsedToday}|${invStr}`;
+  if (key !== focusCardSsssKey) {
+    focusCardSsssKey = key;
+    focusCardSsssResult = runMonteCarlo({
+      inventory: card.inventory,
+      targetLevel: card.targetLevel,
+      policyCode: 'SSSS',
+      dailyLimit: account.dailyLimit,
+      upgradesUsedToday: account.upgradesUsedToday,
+      iterations: 1200
+    });
+  }
+  return focusCardSsssResult;
+}
+
+/**
+ * Retorna a carta em foco atual no modo FOCUS_ONE (ou null se não estiver em FOCUS_ONE).
+ */
+function resolveFocusedCard(obra, cards) {
+  if (obra.mode !== 'FOCUS_ONE' || !cards.length) return null;
+  const incomplete = cards.filter((c) => (c.inventory?.[c.targetLevel] || 0) < 1);
+  if (!incomplete.length) return null;
+  return incomplete.find((c) => c.id === obra.focusCardId) || incomplete[0];
+}
+
+function renderScopeSwitchCard(obra, focusCard, escapeHtml) {
+  if (!focusCard) return '';
+  const showingCard = showFocusCardProgress;
+  return `
+    <section class="card" style="padding:9px 12px;">
+      <div class="progress-top" style="margin-bottom:0;">
+        <div class="progress-title-wrap">
+          <button id="btnSwapObraScope" class="progress-swap-btn ${showingCard ? 'is-card-view' : ''}" type="button" title="${
+            showingCard
+              ? `Voltar para status da obra ${escapeHtml(obra.name)}`
+              : `Ver status individual de ${escapeHtml(focusCard.name)}`
+          }" aria-label="Alternar entre status da obra e da carta em foco">${showingCard ? BACK_TO_OBRA_SVG : SWAP_TO_CARD_SVG}</button>
+          <span class="progress-name" style="font-size:13px;">${escapeHtml(showingCard ? focusCard.name : obra.name)}</span>
+          ${showingCard && focusCard.isFoil ? '<span class="foil-badge">✨ Foil</span>' : ''}
+          ${!showingCard && obra.isFoil ? '<span class="foil-badge">✨ Foil</span>' : ''}
+          <span class="progress-series">${showingCard ? '• status individual' : '• status da obra inteira'}</span>
+        </div>
+      </div>
+    </section>
+  `;
 }
 
 export function resetUnpinnedRosterState() {
@@ -86,7 +151,7 @@ function renderCardInvGridHtml(card, activeLevel = null) {
     const isTarget = lvl === card.targetLevel;
     const isActive = activeLevel === lvl;
     return `
-      <div class="inv-item ${isTarget ? 'is-target' : ''} ${isActive ? 'is-active-level' : ''}">
+      <div class="inv-item ${isTarget ? `is-target target-lvl-${lvl}` : ''} ${isActive ? 'is-active-level' : ''}">
         <span class="inv-lvl-tag lvl-${lvl}">Nv ${lvl}${isTarget ? ' ★' : ''}</span>
         <div class="inv-controls">
           <button class="inv-step-btn" data-obra-inv-delta="-1" data-cid="${card.id}" data-lvl="${lvl}" aria-label="Remover Nv ${lvl}">−</button>
@@ -125,7 +190,7 @@ export function renderObraEmptyState(mainEl, { openObraModal }) {
 }
 
 export function renderObraNowTab(mainEl, obra, cards, account, canUndo, ctx) {
-  const { escapeHtml, fmtNum, fmtSelinhos, store, showToast, handleUndo, openBatchModal, openAddObraCardsModal, openCardModal } = ctx;
+  const { escapeHtml, fmtNum, fmtSelinhos, store, showToast, handleUndo, openAddObraCardsModal, openCardModal } = ctx;
   const action = getObraNextAction(obra, cards, account);
   const obraProg = action.obraProgress;
   const mc = getCachedObraMc(obra, cards, account);
@@ -225,10 +290,7 @@ export function renderObraNowTab(mainEl, obra, cards, account, canUndo, ctx) {
     const switchBtn = action.fallbackCard
       ? `<button id="btnObraSwitchFallback" class="btn-primary">Focar ${escapeHtml(action.fallbackCard.name)}</button>`
       : '';
-    const batchBtn = targetCard
-      ? `<button id="btnObraBatchHero" class="btn-ghost">+ Recebi ${escapeHtml(targetCard.name)}</button>`
-      : '';
-    heroControlsHtml = `<div class="merge-actions">${switchBtn}${batchBtn}</div>`;
+    heroControlsHtml = switchBtn ? `<div class="merge-actions">${switchBtn}</div>` : '';
   } else if (action.type === 'EMPTY_OBRA') {
     heroControlsHtml = `
       <div class="merge-actions">
@@ -245,6 +307,7 @@ export function renderObraNowTab(mainEl, obra, cards, account, canUndo, ctx) {
       const isCurrentTarget = targetCard?.id === card.id;
       const isExpanded = expandedCardIds.has(card.id);
       const evSsss = evaluatePolicy(card.inventory, card.targetLevel, 'SSSS', account.dailyLimit, 0);
+      const pfCard = computePureFusionMissingL1(card.inventory, card.targetLevel);
 
       let statusPill = '';
       if (progress.alreadyCompleted) {
@@ -257,11 +320,13 @@ export function renderObraNowTab(mainEl, obra, cards, account, canUndo, ctx) {
         statusPill = `<span class="roster-pill">~${Math.ceil(evSsss.extraL1)} L1</span>`;
       }
 
-      const focusTag = isFocused
-        ? `<span class="roster-pill pill-focus">FOCO</span>`
-        : isCurrentTarget && obra.mode === 'FASTEST_ALL'
-          ? `<span class="roster-pill pill-focus">AGORA</span>`
-          : '';
+      const focusTag = progress.alreadyCompleted
+        ? `<span class="roster-pill pill-done-badge">CONCLUÍDO</span>`
+        : isFocused
+          ? `<span class="roster-pill pill-focus">FOCO</span>`
+          : isCurrentTarget && obra.mode === 'FASTEST_ALL'
+            ? `<span class="roster-pill pill-focus">AGORA</span>`
+            : '';
 
       const focusBtn =
         obra.mode === 'FOCUS_ONE' && !progress.alreadyCompleted && !isFocused
@@ -310,7 +375,9 @@ export function renderObraNowTab(mainEl, obra, cards, account, canUndo, ctx) {
               ? `
             <div class="roster-expand">
               <div class="roster-expand-bar">
-                <button class="btn-primary btn-sm" data-obra-batch="${card.id}">+ Recebi Cartas</button>
+                <p class="muted-text" style="font-size:11px;margin:0;color:${pfCard.missingL1 === 0 ? 'var(--emerald-text)' : 'var(--text-dim)'};">
+                  ${pfCard.missingL1 === 0 ? `Fusão pura (Nv ${card.targetLevel}): garantida!` : `Fusão pura (Nv ${card.targetLevel}): faltam <strong>${fmtNum(pfCard.missingL1)}</strong> L1`}
+                </p>
                 <div style="display:flex;gap:5px;">
                   <button class="btn-ghost btn-sm" data-obra-edit-card="${card.id}">✎ Editar</button>
                   <button class="btn-danger btn-sm" data-obra-remove-card="${card.id}">Mover p/ Solo</button>
@@ -351,7 +418,9 @@ export function renderObraNowTab(mainEl, obra, cards, account, canUndo, ctx) {
           ? 'Fusão 1→2 e 2→3 liberadas!'
           : focusSurplus.canSafeMergeL1
             ? 'Fusão 1→2 segura liberada!'
-            : `Faltam ${fmtNum(Math.max(0, surplusGap), 1)} pts p/ fundir 1→2`;
+            : surplusGap <= 0.05
+              ? 'Excedente OK (precisa 2× Nv 1)'
+              : `Faltam ${fmtNum(surplusGap, 1)} pts p/ fundir 1→2`;
 
     const highestFocusLabel =
       focusHighestOwned > 0
@@ -364,7 +433,7 @@ export function renderObraNowTab(mainEl, obra, cards, account, canUndo, ctx) {
           ${swapBtnHtml}
           <span class="progress-name">${escapeHtml(targetCard.name)}</span>
           ${targetCard.isFoil ? '<span class="foil-badge">✨ Foil</span>' : ''}
-          <span class="progress-series">• em foco (${escapeHtml(obra.name)})</span>
+          <span class="progress-series">• em foco</span>
         </div>
         <span class="progress-goal">Meta: Nv ${targetCard.targetLevel}</span>
       </div>
@@ -377,6 +446,7 @@ export function renderObraNowTab(mainEl, obra, cards, account, canUndo, ctx) {
       </div>
     `;
 
+    const focusPf = computePureFusionMissingL1(targetCard.inventory, targetCard.targetLevel);
     kpiCardsHtml = `
       <div class="kpi-card">
         <span class="kpi-label">Dias (${escapeHtml(targetCard.name)})</span>
@@ -388,6 +458,9 @@ export function renderObraNowTab(mainEl, obra, cards, account, canUndo, ctx) {
         <span class="kpi-label">Extras L1 (${escapeHtml(targetCard.name)})</span>
         <span class="kpi-value">${focusMc.extraL1.mean < 0.05 ? '0' : `~${fmtNum(focusMc.extraL1.mean, 1)}`}</span>
         <span class="kpi-sub">${focusMc.extraL1.mean < 0.05 ? `Estoque fecha (${fmtNum(focusMc.probZeroExtra, 0)}%)` : `P90: ${focusMc.extraL1.p90} • ~${fmtSelinhos(focusMc.selinhos.mean)}`}</span>
+        <span class="kpi-sub" style="color:${focusPf.missingL1 === 0 ? 'var(--emerald-text)' : 'var(--text-muted)'};">
+          ${focusPf.missingL1 === 0 ? `Fusão pura (Nv ${targetCard.targetLevel}): garantida!` : `Fusão pura (Nv ${targetCard.targetLevel}): faltam ${fmtNum(focusPf.missingL1)} L1`}
+        </span>
       </div>
 
       <div class="kpi-card">
@@ -416,6 +489,7 @@ export function renderObraNowTab(mainEl, obra, cards, account, canUndo, ctx) {
       </div>
     `;
 
+    const obraPf = computeObraPureFusionMissingL1(cards);
     kpiCardsHtml = `
       <div class="kpi-card">
         <span class="kpi-label">Dias da Obra</span>
@@ -427,6 +501,9 @@ export function renderObraNowTab(mainEl, obra, cards, account, canUndo, ctx) {
         <span class="kpi-label">Extras L1 (Obra)</span>
         <span class="kpi-value">${mc.extraL1.mean < 0.05 ? '0' : `~${fmtNum(mc.extraL1.mean, 0)}`}</span>
         <span class="kpi-sub">${mc.extraL1.mean < 0.05 ? `Estoque fecha!` : `P90: ${Math.round(mc.extraL1.p90)} • ~${fmtSelinhos(mc.selinhos.mean)}`}</span>
+        <span class="kpi-sub" style="color:${obraPf.missingL1 === 0 ? 'var(--emerald-text)' : 'var(--text-muted)'};">
+          ${obraPf.missingL1 === 0 ? `Fusão pura: obra garantida!` : `Fusão pura: faltam ${fmtNum(obraPf.missingL1)} L1`}
+        </span>
       </div>
 
       <div class="kpi-card">
@@ -477,40 +554,84 @@ export function renderObraNowTab(mainEl, obra, cards, account, canUndo, ctx) {
             <div class="kpi-inline-btns">
               <button id="btnObraUpMinus" class="kpi-mini-btn">−1</button>
               <button id="btnObraUpPlus" class="kpi-mini-btn">+1</button>
-              <button id="btnObraNewDayKpi" class="kpi-mini-btn">Novo Dia</button>
             </div>
           </div>
           ${kpiCardsHtml}
         </section>
       </div>
 
-      <!-- Roster de Personagens da Obra (recolhível + fixável + drag & drop + ordem recomendada) -->
-      <section class="card">
-        <div class="card-header roster-header" style="margin-bottom:${isRosterOpen ? '8px' : '0'};">
-          <button id="btnToggleRosterSection" class="roster-collapse-btn" type="button" aria-expanded="${isRosterOpen}">
-            <span class="collapse-chevron">${isRosterOpen ? '▾' : '▸'}</span>
-            <span class="card-title">Personagens (${obraProg.totalCards})</span>
-            ${!isRosterOpen ? `<span class="muted-text" style="font-size:11px;">• ${obraProg.completedCount}/${obraProg.totalCards} concluídas</span>` : ''}
-          </button>
-          <div class="roster-header-actions">
-            <button id="btnPinRoster" class="icon-btn pin-btn ${isRosterPinned ? 'is-pinned' : ''}" type="button" title="${isRosterPinned ? 'Desafixar lista (inicia recolhida)' : 'Fixar lista sempre aberta'}">📌</button>
-            <button id="btnOpenAddObraCards" class="btn-primary btn-sm">+ Personagens</button>
+      <!-- Coluna Direita: Coringas (recolhido por padrão) + Personagens -->
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        <section class="card">
+          <div class="card-header roster-header" style="margin-bottom:${obraWildcardsOpen ? '8px' : '0'};">
+            <button id="btnToggleObraWildcards" class="roster-collapse-btn" type="button" aria-expanded="${obraWildcardsOpen}">
+              <span class="collapse-chevron">${obraWildcardsOpen ? '▾' : '▸'}</span>
+              <span class="card-title">Coringas</span>
+              ${(() => {
+                const tot = [1, 2, 3, 4, 5].reduce((s, l) => s + (account.wildcards[l] || 0), 0);
+                return tot > 0 ? `<span class="muted-text" style="font-size:11px;">• ${tot}</span>` : '';
+              })()}
+            </button>
+            <div class="help-tip-wrap">
+              <button class="help-tip-btn" type="button" aria-label="Regras dos Coringas">?</button>
+              <div class="help-tip-popover" role="tooltip">
+                <strong>Regras dos Coringas:</strong><br/>
+                • <strong>Normal:</strong> Nv k + Coringa Nv k → Nv k+1 (máx. Nv 5 → Nv 6).<br/>
+                • <strong>Foil:</strong> exige Coringa +1 nível (máx. Nv 4 + Coringa 5 → Nv 5; não existe Coringa 6).
+              </div>
+            </div>
           </div>
-        </div>
-        ${
-          isRosterOpen
-            ? `
-          <div class="roster-toolbar">
-            <button id="btnRecommendedOrder" class="btn-ghost btn-sm" type="button" title="Ordena automaticamente pelos personagens com estoque pronto e mais perto de fechar o Nv ${obra.targetLevel}">✨ Ordem recomendada</button>
-            <span class="muted-text" style="font-size:11px;">Arraste ⋮⋮ para reordenar</span>
+          ${
+            obraWildcardsOpen
+              ? `
+            <div class="mini-inv-grid" style="grid-template-columns:repeat(5,1fr);margin:0;">
+              ${Array.from({ length: WILDCARD_MAX_LEVEL }, (_, i) => i + 1)
+                .map(
+                  (lvl) => `
+                  <div class="mini-inv-cell mini-lvl-${lvl}">
+                    <span class="inv-lvl-tag lvl-${lvl}">Nv ${lvl}</span>
+                    <input type="number" min="0" value="${account.wildcards[lvl] || 0}" data-obra-wc-input="${lvl}" aria-label="Coringa Nv ${lvl}" />
+                    <div class="mini-inv-steps">
+                      <button class="mini-step-btn" type="button" data-obra-wc-delta="-1" data-lvl="${lvl}" aria-label="Remover Coringa Nv ${lvl}">−</button>
+                      <button class="mini-step-btn" type="button" data-obra-wc-delta="1" data-lvl="${lvl}" aria-label="Adicionar Coringa Nv ${lvl}">+</button>
+                    </div>
+                  </div>`
+                )
+                .join('')}
+            </div>
+          `
+              : ''
+          }
+        </section>
+
+        <!-- Roster de Personagens da Obra (recolhível + fixável + drag & drop + ordem recomendada) -->
+        <section class="card">
+          <div class="card-header roster-header" style="margin-bottom:${isRosterOpen ? '8px' : '0'};">
+            <button id="btnToggleRosterSection" class="roster-collapse-btn" type="button" aria-expanded="${isRosterOpen}">
+              <span class="collapse-chevron">${isRosterOpen ? '▾' : '▸'}</span>
+              <span class="card-title">Personagens (${obraProg.totalCards})</span>
+              ${!isRosterOpen ? `<span class="muted-text" style="font-size:11px;">• ${obraProg.completedCount}/${obraProg.totalCards} concluídas</span>` : ''}
+            </button>
+            <div class="roster-header-actions">
+              <button id="btnPinRoster" class="icon-btn pin-btn ${isRosterPinned ? 'is-pinned' : ''}" type="button" title="${isRosterPinned ? 'Desafixar lista (inicia recolhida)' : 'Fixar lista sempre aberta'}">📌</button>
+              <button id="btnOpenAddObraCards" class="btn-primary btn-sm">+ Personagens</button>
+            </div>
           </div>
-          <div id="obraRosterList" class="roster-list">
-            ${rosterHtml || '<p class="muted-text">Nenhum personagem cadastrado ainda nesta obra.</p>'}
-          </div>
-        `
-            : ''
-        }
-      </section>
+          ${
+            isRosterOpen
+              ? `
+            <div class="roster-toolbar">
+              <button id="btnRecommendedOrder" class="btn-ghost btn-sm" type="button" title="Ordena automaticamente pelos personagens com estoque pronto e mais perto de fechar o Nv ${obra.targetLevel}">✨ Ordem recomendada</button>
+              <span class="muted-text" style="font-size:11px;">Arraste ⋮⋮ para reordenar</span>
+            </div>
+            <div id="obraRosterList" class="roster-list">
+              ${rosterHtml || '<p class="muted-text">Nenhum personagem cadastrado ainda nesta obra.</p>'}
+            </div>
+          `
+              : ''
+          }
+        </section>
+      </div>
     </div>
   `;
 
@@ -571,10 +692,6 @@ export function renderObraNowTab(mainEl, obra, cards, account, canUndo, ctx) {
     await store.startNewDay();
     showToast('Novo dia iniciado! Upgrades resetados para 0.');
   });
-  document.getElementById('btnObraNewDayKpi')?.addEventListener('click', async () => {
-    await store.startNewDay();
-    showToast('Novo dia iniciado! Upgrades resetados para 0.');
-  });
   document.getElementById('btnObraUpMinus')?.addEventListener('click', () => {
     store.updateAccount({ upgradesUsedToday: Math.max(0, account.upgradesUsedToday - 1) }, 'Ajustar upgrades hoje (-1)');
   });
@@ -588,12 +705,32 @@ export function renderObraNowTab(mainEl, obra, cards, account, canUndo, ctx) {
       showToast(`Foco alterado para ${action.fallbackCard.name}.`);
     }
   });
-  document.getElementById('btnObraBatchHero')?.addEventListener('click', () => {
-    if (targetCard) openBatchModal(targetCard);
-  });
   document.getElementById('btnObraAddFromHero')?.addEventListener('click', () => openAddObraCardsModal(obra));
   document.getElementById('btnOpenAddObraCards')?.addEventListener('click', () => openAddObraCardsModal(obra));
   document.getElementById('btnObraUndoHero')?.addEventListener('click', handleUndo);
+
+  // Bindings do cabeçalho recolhível de Coringas na aba Agora
+  document.getElementById('btnToggleObraWildcards')?.addEventListener('click', () => {
+    obraWildcardsOpen = !obraWildcardsOpen;
+    ctx.rerender();
+  });
+  mainEl.querySelectorAll('[data-obra-wc-input]').forEach((inp) => {
+    inp.addEventListener('change', () => {
+      const lvl = Number(inp.dataset.obraWcInput);
+      store.updateAccount({ wildcards: { [lvl]: Number(inp.value) } });
+    });
+  });
+  mainEl.querySelectorAll('[data-obra-wc-delta]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const lvl = Number(btn.dataset.lvl);
+      const delta = Number(btn.dataset.obraWcDelta);
+      const cur = account.wildcards[lvl] || 0;
+      const next = Math.max(0, cur + delta);
+      if (next !== cur) {
+        store.updateAccount({ wildcards: { [lvl]: next } });
+      }
+    });
+  });
 
   // Bindings do cabeçalho recolhível + fixar + ordem recomendada
   document.getElementById('btnToggleRosterSection')?.addEventListener('click', () => {
@@ -641,13 +778,6 @@ export function renderObraNowTab(mainEl, obra, cards, account, canUndo, ctx) {
       if (expandedCardIds.has(cid)) expandedCardIds.delete(cid);
       else expandedCardIds.add(cid);
       ctx.rerender();
-    });
-  });
-
-  mainEl.querySelectorAll('[data-obra-batch]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const c = cards.find((x) => x.id === btn.dataset.obraBatch);
-      if (c) openBatchModal(c);
     });
   });
 
@@ -762,13 +892,292 @@ export function renderObraNowTab(mainEl, obra, cards, account, canUndo, ctx) {
 }
 
 export function renderObraStrategyTab(mainEl, obra, cards, account, ctx) {
-  const { escapeHtml, fmtNum, fmtSelinhos, store, showToast } = ctx;
+  const { escapeHtml, fmtNum, fmtSelinhos, fmtDateTime, parseDaysInput, parseSelinhosInput, store, showToast } = ctx;
+  const focusCard = resolveFocusedCard(obra, cards);
+  if (!focusCard) showFocusCardProgress = false;
+  const showingCard = Boolean(focusCard && showFocusCardProgress);
+  const scopeCardHtml = renderScopeSwitchCard(obra, focusCard, escapeHtml);
+
+  // Modo individual da carta em foco (quando o usuário alternou pelo botão ⇄/↩)
+  if (showingCard && focusCard) {
+    const frontier = computeFrontier(focusCard.inventory, focusCard.targetLevel, account.dailyLimit, account.upgradesUsedToday);
+    const mcSsss = getCachedFocusCardSsssMc(focusCard, account);
+    const mmmmRow = frontier.find((r) => r.code === 'MMMM');
+    const saved = focusCard.simProjection || null;
+
+    const maxSlider = Math.max(40, saved ? saved.extraL1 : 0, Math.ceil(mmmmRow?.extraL1 || 150));
+    if (saved) {
+      focusCardSimSlider = saved.extraL1;
+    } else if (focusCardSimSlider > maxSlider) {
+      focusCardSimSlider = Math.round(maxSlider / 2);
+    }
+
+    const liveInterp = interpolateDaysForExtraBudget(
+      focusCard.inventory,
+      focusCard.targetLevel,
+      focusCardSimSlider,
+      account.dailyLimit,
+      account.upgradesUsedToday
+    );
+    const liveChance = probabilityWithinBudget(mcSsss.extrasSorted, focusCardSimSlider);
+
+    const shownDays = saved ? saved.days : liveInterp.days;
+    const shownChance = saved && saved.chanceSsss != null ? saved.chanceSsss : liveChance;
+    const shownSelinhos = saved ? saved.selinhos : liveInterp.selinhos;
+    const shownMix = saved ? saved.mixLabel : liveInterp.mixLabel;
+    const statusNoteText = saved
+      ? `Base congelada em ${fmtDateTime(saved.savedAt)} — não muda ao alterar o inventário.`
+      : 'Prévia no inventário atual — clique em "Simular e salvar" para congelar esta projeção.';
+
+    const modeOptions = STRATEGY_MODES.map(
+      (m) => `<option value="${m.id}" ${focusCard.strategyMode === m.id ? 'selected' : ''}>${escapeHtml(m.label)}</option>`
+    ).join('');
+    const curMode = STRATEGY_MODES.find((m) => m.id === focusCard.strategyMode) || STRATEGY_MODES[0];
+
+    const rowsHtml = frontier
+      .map((row) => {
+        const isHighlight =
+          focusCard.strategyMode === row.code ||
+          (focusCard.strategyMode === 'ADAPTIVE' && (row.code === 'MSSS' || row.code === 'MMSS'));
+        const costPerDay =
+          row.code === 'SSSS'
+            ? 'Base'
+            : row.copiesPerDaySaved
+              ? `${fmtNum(row.copiesPerDaySaved, 1)} L1/d`
+              : row.daysSaved < 0
+                ? 'Mais lenta'
+                : '—';
+        return `
+          <tr class="${isHighlight ? 'row-highlight' : ''}">
+            <td><strong>${row.code}</strong><span class="badge-mini">${escapeHtml(row.badge)}</span></td>
+            <td>${fmtNum(row.extraL1, 1)}</td>
+            <td><strong>${fmtNum(row.expectedDays, 1)} d</strong></td>
+            <td>${fmtSelinhos(row.expectedSelinhos)}</td>
+            <td>${costPerDay}</td>
+          </tr>
+        `;
+      })
+      .join('');
+
+    mainEl.innerHTML = `
+      ${scopeCardHtml}
+
+      <section class="card">
+        <div class="card-header">
+          <h3 class="card-title">Estratégia</h3>
+        </div>
+        <div class="form-row" style="margin-bottom:6px;">
+          <select id="focusCardStrategySelect">${modeOptions}</select>
+        </div>
+        <p class="muted-text">${escapeHtml(curMode.description)}</p>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <h3 class="card-title">Simulador</h3>
+          ${saved ? `<span id="focusSimSavedBadge" class="sim-saved-badge">Salva • ${escapeHtml(fmtDateTime(saved.savedAt))}</span>` : ''}
+        </div>
+        <div class="sim-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <span class="muted-text">Cópias Nv 1 extras a partir de agora:</span>
+            <strong id="focusSimBudgetVal" style="font-size:15px;color:var(--accent-text);">+${focusCardSimSlider} L1</strong>
+          </div>
+          <input id="focusSimInput" class="sim-slider" type="range" min="0" max="${maxSlider}" step="1" value="${focusCardSimSlider}" />
+          <div class="sim-stats">
+            <div class="sim-stat sim-stat-editable" title="Clique para digitar o prazo desejado (ex.: 7)">
+              <label class="sim-stat-lbl" for="focusSimDaysOut">Prazo Mínimo ✎</label>
+              <input id="focusSimDaysOut" class="sim-stat-input" type="text" inputmode="decimal" value="~${fmtNum(shownDays, 1)} d" aria-label="Prazo mínimo em dias" />
+            </div>
+            <div class="sim-stat">
+              <span class="sim-stat-lbl">Chance sob SSSS</span>
+              <span id="focusSimChanceOut" class="sim-stat-val">${fmtNum(shownChance, 1)}%</span>
+            </div>
+            <div class="sim-stat sim-stat-editable" title="Clique para digitar os selinhos desejados (ex.: 50k ou 50000)">
+              <label class="sim-stat-lbl" for="focusSimSelinhosOut">Selinhos Médios ✎</label>
+              <input id="focusSimSelinhosOut" class="sim-stat-input" type="text" value="~${fmtSelinhos(shownSelinhos)}" aria-label="Selinhos médios desejados" />
+            </div>
+          </div>
+          <p id="focusSimMixOut" class="muted-text" style="margin-top:8px;text-align:center;">Mistura ótima: <strong>${escapeHtml(shownMix)}</strong></p>
+          <p id="focusSimStatusNote" class="sim-status-note">${escapeHtml(statusNoteText)}</p>
+          <div class="sim-actions">
+            <button id="btnSaveFocusSim" class="btn-primary btn-sm" type="button">Simular e salvar</button>
+            ${saved ? '<button id="btnClearFocusSim" class="btn-ghost btn-sm" type="button">Limpar</button>' : ''}
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <h3 class="card-title">Fronteira Ótima</h3>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Política</th>
+                <th>Extras L1</th>
+                <th>Dias</th>
+                <th>Selinhos</th>
+                <th>Custo/Dia</th>
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>
+      </section>
+    `;
+
+    document.getElementById('btnSwapObraScope')?.addEventListener('click', () => {
+      showFocusCardProgress = false;
+      ctx.rerender();
+    });
+    document.getElementById('focusCardStrategySelect')?.addEventListener('change', async (e) => {
+      await store.updateCardMeta(focusCard.id, { strategyMode: e.target.value });
+      showToast(`Estratégia de ${focusCard.name} atualizada para ${e.target.value}.`);
+    });
+    let curFocusDays = shownDays;
+    let curFocusSelinhos = shownSelinhos;
+
+    const applyFocusBudget = (budgetVal) => {
+      const cleanBudget = Math.max(0, Math.round(Number(budgetVal) || 0));
+      focusCardSimSlider = cleanBudget;
+      const sliderEl = document.getElementById('focusSimInput');
+      if (sliderEl) {
+        if (cleanBudget > Number(sliderEl.max)) sliderEl.max = String(cleanBudget);
+        sliderEl.value = String(cleanBudget);
+      }
+      const next = interpolateDaysForExtraBudget(
+        focusCard.inventory,
+        focusCard.targetLevel,
+        cleanBudget,
+        account.dailyLimit,
+        account.upgradesUsedToday
+      );
+      const nextChance = probabilityWithinBudget(mcSsss.extrasSorted, cleanBudget);
+      curFocusDays = next.days;
+      curFocusSelinhos = next.selinhos;
+      document.getElementById('focusSimBudgetVal').textContent = `+${cleanBudget} L1`;
+      document.getElementById('focusSimDaysOut').value = `~${fmtNum(next.days, 1)} d`;
+      document.getElementById('focusSimChanceOut').textContent = `${fmtNum(nextChance, 1)}%`;
+      document.getElementById('focusSimSelinhosOut').value = `~${fmtSelinhos(next.selinhos)}`;
+      document.getElementById('focusSimMixOut').innerHTML = `Mistura ótima: <strong>${escapeHtml(next.mixLabel)}</strong>`;
+      document.getElementById('focusSimStatusNote').textContent =
+        'Prévia no inventário atual — clique em "Simular e salvar" para fixar.';
+    };
+
+    document.getElementById('focusSimInput')?.addEventListener('input', (e) => {
+      applyFocusBudget(e.target.value);
+    });
+
+    const focusDaysInp = document.getElementById('focusSimDaysOut');
+    focusDaysInp?.addEventListener('focus', () => {
+      focusDaysInp.value = fmtNum(curFocusDays, 1);
+      focusDaysInp.select();
+    });
+    focusDaysInp?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        focusDaysInp.blur();
+      } else if (e.key === 'Escape') {
+        focusDaysInp.value = `~${fmtNum(curFocusDays, 1)} d`;
+        focusDaysInp.blur();
+      }
+    });
+    focusDaysInp?.addEventListener('blur', () => {
+      const parsed = parseDaysInput(focusDaysInp.value);
+      if (parsed === null || Math.abs(parsed - curFocusDays) < 0.05) {
+        focusDaysInp.value = `~${fmtNum(curFocusDays, 1)} d`;
+        return;
+      }
+      const needed = solveExtraBudgetForTargetDays(
+        focusCard.inventory,
+        focusCard.targetLevel,
+        parsed,
+        account.dailyLimit,
+        account.upgradesUsedToday
+      );
+      applyFocusBudget(needed);
+    });
+
+    const focusSelInp = document.getElementById('focusSimSelinhosOut');
+    focusSelInp?.addEventListener('focus', () => {
+      focusSelInp.value = fmtSelinhos(curFocusSelinhos);
+      focusSelInp.select();
+    });
+    focusSelInp?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        focusSelInp.blur();
+      } else if (e.key === 'Escape') {
+        focusSelInp.value = `~${fmtSelinhos(curFocusSelinhos)}`;
+        focusSelInp.blur();
+      }
+    });
+    focusSelInp?.addEventListener('blur', () => {
+      const parsed = parseSelinhosInput(focusSelInp.value);
+      if (parsed === null || Math.abs(parsed - curFocusSelinhos) < 50) {
+        focusSelInp.value = `~${fmtSelinhos(curFocusSelinhos)}`;
+        return;
+      }
+      const needed = solveExtraBudgetForTargetSelinhos(
+        focusCard.inventory,
+        focusCard.targetLevel,
+        parsed,
+        account.dailyLimit,
+        account.upgradesUsedToday
+      );
+      applyFocusBudget(needed);
+    });
+    document.getElementById('btnSaveFocusSim')?.addEventListener('click', async () => {
+      const budget = Number(document.getElementById('focusSimInput')?.value ?? focusCardSimSlider);
+      focusCardSimSlider = budget;
+      const snap = interpolateDaysForExtraBudget(
+        focusCard.inventory,
+        focusCard.targetLevel,
+        budget,
+        account.dailyLimit,
+        account.upgradesUsedToday
+      );
+      const snapChance = probabilityWithinBudget(mcSsss.extrasSorted, budget);
+      await store.saveCardSimProjection(focusCard.id, {
+        extraL1: budget,
+        savedAt: Date.now(),
+        days: snap.days,
+        chanceSsss: snapChance,
+        selinhos: snap.selinhos,
+        mixLabel: snap.mixLabel
+      });
+      showToast(`Projeção (+${budget} L1) congelada com o inventário atual!`);
+    });
+    document.getElementById('btnClearFocusSim')?.addEventListener('click', async () => {
+      await store.saveCardSimProjection(focusCard.id, null);
+      showToast('Projeção salva removida.');
+    });
+    return;
+  }
+
   const frontier = computeObraFrontier(cards, account.dailyLimit, account.upgradesUsedToday);
   const mmmmRow = frontier.find((r) => r.code === 'MMMM');
-  const maxSlider = Math.max(100, Math.min(4000, Math.ceil((mmmmRow?.extraL1 || 600) / 50) * 50));
-  if (obraSimSlider > maxSlider) obraSimSlider = Math.round(maxSlider / 2);
+  const savedObra = obra.simProjection || null;
 
-  const interp = interpolateObraDaysForExtraBudget(cards, obraSimSlider, account.dailyLimit, account.upgradesUsedToday);
+  const maxSlider = Math.max(100, savedObra ? savedObra.extraL1 : 0, Math.ceil(mmmmRow?.extraL1 || 600));
+  if (savedObra) {
+    obraSimSlider = savedObra.extraL1;
+  } else if (obraSimSlider > maxSlider) {
+    obraSimSlider = Math.round(maxSlider / 2);
+  }
+
+  const prog = computeObraProgress(cards);
+  const liveInterp = interpolateObraDaysForExtraBudget(cards, obraSimSlider, account.dailyLimit, account.upgradesUsedToday);
+
+  const shownDays = savedObra ? savedObra.days : liveInterp.days;
+  const shownSelinhos = savedObra ? savedObra.selinhos : liveInterp.selinhos;
+  const shownRemaining = savedObra && savedObra.remainingCards != null ? savedObra.remainingCards : prog.remainingCards;
+  const shownTotal = savedObra && savedObra.totalCards != null ? savedObra.totalCards : prog.totalCards;
+  const shownMix = savedObra ? savedObra.mixLabel : liveInterp.mixLabel;
+  const obraStatusNote = savedObra
+    ? `Base congelada em ${fmtDateTime(savedObra.savedAt)} — não muda ao alterar o inventário.`
+    : 'Prévia no inventário atual — clique em "Simular e salvar" para congelar esta projeção.';
 
   const modeOptions = STRATEGY_MODES.map(
     (m) => `<option value="${m.id}" ${obra.strategyMode === m.id ? 'selected' : ''}>${escapeHtml(m.label)}</option>`
@@ -800,27 +1209,29 @@ export function renderObraStrategyTab(mainEl, obra, cards, account, ctx) {
     .join('');
 
   // Radar de trocas por personagem (ordenado por quem mais precisa de cópias)
-  const prog = computeObraProgress(cards);
   const radarRows = prog.perCard
     .map(({ card, progress, surplus }) => {
       const ev = evaluatePolicy(card.inventory, card.targetLevel, 'SSSS', account.dailyLimit, 0);
-      return { card, progress, surplus, ev };
+      const pf = computePureFusionMissingL1(card.inventory, card.targetLevel);
+      return { card, progress, surplus, ev, pf };
     })
     .sort((a, b) => b.ev.extraL1 - a.ev.extraL1)
-    .map(({ card, progress, surplus, ev }) => {
+    .map(({ card, progress, surplus, ev, pf }) => {
       const st = progress.alreadyCompleted
         ? 'Concluída ✓'
-        : surplus.canSafeMergeL1 || surplus.canSafeMergeL2
-          ? 'Fusão segura'
-          : ev.extraL1 < 0.05
-            ? 'Estoque fecha'
-            : `Faltam ~${Math.ceil(ev.extraL1)} L1`;
+        : pf.missingL1 === 0
+          ? 'Fusão pura ✓'
+          : surplus.canSafeMergeL1 || surplus.canSafeMergeL2
+            ? 'Fusão segura'
+            : ev.extraL1 < 0.05
+              ? 'Estoque fecha'
+              : `Faltam ~${Math.ceil(ev.extraL1)} L1`;
       return `
         <tr>
           <td><strong>${escapeHtml(card.name)}</strong></td>
           <td>${progress.ownedAtGoal}/${progress.totalNeeded}</td>
           <td>${progress.alreadyCompleted ? '0' : fmtNum(ev.extraL1, 1)}</td>
-          <td>${progress.alreadyCompleted ? '0 d' : `${fmtNum(ev.rawWorkDays, 1)} d`}</td>
+          <td>${progress.alreadyCompleted ? '0' : fmtNum(pf.missingL1)}</td>
           <td>${st}</td>
         </tr>
       `;
@@ -828,9 +1239,11 @@ export function renderObraStrategyTab(mainEl, obra, cards, account, ctx) {
     .join('');
 
   mainEl.innerHTML = `
+    ${scopeCardHtml}
+
     <section class="card">
       <div class="card-header">
-        <h3 class="card-title">Estratégia Global — ${escapeHtml(obra.name)}</h3>
+        <h3 class="card-title">Estratégia Global</h3>
       </div>
       <div class="form-row" style="margin-bottom:6px;">
         <select id="obraStrategySelect">${modeOptions}</select>
@@ -840,7 +1253,8 @@ export function renderObraStrategyTab(mainEl, obra, cards, account, ctx) {
 
     <section class="card">
       <div class="card-header">
-        <h3 class="card-title">Simulador da Obra: "+X cópias L1 em trocas"</h3>
+        <h3 class="card-title">Simulador da Obra</h3>
+        ${savedObra ? `<span id="obraSimSavedBadge" class="sim-saved-badge">Salva • ${escapeHtml(fmtDateTime(savedObra.savedAt))}</span>` : ''}
       </div>
       <div class="sim-box">
         <div style="display:flex;justify-content:space-between;align-items:center;">
@@ -849,26 +1263,31 @@ export function renderObraStrategyTab(mainEl, obra, cards, account, ctx) {
         </div>
         <input id="obraSimInput" class="sim-slider" type="range" min="0" max="${maxSlider}" step="5" value="${obraSimSlider}" />
         <div class="sim-stats">
-          <div class="sim-stat">
-            <span class="sim-stat-lbl">Prazo da Obra</span>
-            <span id="obraSimDaysOut" class="sim-stat-val">~${fmtNum(interp.days, 1)} d</span>
+          <div class="sim-stat sim-stat-editable" title="Clique para digitar o prazo desejado (ex.: 120)">
+            <label class="sim-stat-lbl" for="obraSimDaysOut">Prazo da Obra ✎</label>
+            <input id="obraSimDaysOut" class="sim-stat-input" type="text" inputmode="decimal" value="~${fmtNum(shownDays, 1)} d" aria-label="Prazo da obra em dias" />
           </div>
-          <div class="sim-stat">
-            <span class="sim-stat-lbl">Selinhos Totais</span>
-            <span id="obraSimSelinhosOut" class="sim-stat-val">~${fmtSelinhos(interp.selinhos)}</span>
+          <div class="sim-stat sim-stat-editable" title="Clique para digitar os selinhos desejados (ex.: 1,2M ou 800k)">
+            <label class="sim-stat-lbl" for="obraSimSelinhosOut">Selinhos Totais ✎</label>
+            <input id="obraSimSelinhosOut" class="sim-stat-input" type="text" value="~${fmtSelinhos(shownSelinhos)}" aria-label="Selinhos totais desejados" />
           </div>
           <div class="sim-stat">
             <span class="sim-stat-lbl">Cartas Restantes</span>
-            <span class="sim-stat-val">${prog.remainingCards}/${prog.totalCards}</span>
+            <span id="obraSimRemOut" class="sim-stat-val">${shownRemaining}/${shownTotal}</span>
           </div>
         </div>
-        <p id="obraSimMixOut" class="muted-text" style="margin-top:8px;text-align:center;">Mistura ótima: <strong>${escapeHtml(interp.mixLabel)}</strong></p>
+        <p id="obraSimMixOut" class="muted-text" style="margin-top:8px;text-align:center;">Mistura ótima: <strong>${escapeHtml(shownMix)}</strong></p>
+        <p id="obraSimStatusNote" class="sim-status-note">${escapeHtml(obraStatusNote)}</p>
+        <div class="sim-actions">
+          <button id="btnSaveObraSim" class="btn-primary btn-sm" type="button">Simular e salvar</button>
+          ${savedObra ? '<button id="btnClearObraSim" class="btn-ghost btn-sm" type="button">Limpar</button>' : ''}
+        </div>
       </div>
     </section>
 
     <section class="card">
       <div class="card-header">
-        <h3 class="card-title">Fronteira Ótima da Obra Inteira</h3>
+        <h3 class="card-title">Fronteira Ótima</h3>
       </div>
       <div class="table-wrap">
         <table class="data-table">
@@ -897,7 +1316,7 @@ export function renderObraStrategyTab(mainEl, obra, cards, account, ctx) {
               <th>Personagem</th>
               <th>Nv 5</th>
               <th>Extras L1</th>
-              <th>Dias</th>
+              <th>Fusão Pura</th>
               <th>Status</th>
             </tr>
           </thead>
@@ -907,18 +1326,110 @@ export function renderObraStrategyTab(mainEl, obra, cards, account, ctx) {
     </section>
   `;
 
+  document.getElementById('btnSwapObraScope')?.addEventListener('click', () => {
+    showFocusCardProgress = true;
+    ctx.rerender();
+  });
+
   document.getElementById('obraStrategySelect')?.addEventListener('change', async (e) => {
     await store.updateObra(obra.id, { strategyMode: e.target.value, applyStrategyToCards: true });
     showToast(`Estratégia da obra atualizada para ${e.target.value}.`);
   });
 
-  document.getElementById('obraSimInput')?.addEventListener('input', (e) => {
-    obraSimSlider = Number(e.target.value);
-    const next = interpolateObraDaysForExtraBudget(cards, obraSimSlider, account.dailyLimit, account.upgradesUsedToday);
-    document.getElementById('obraSimBudgetVal').textContent = `+${obraSimSlider} L1`;
-    document.getElementById('obraSimDaysOut').textContent = `~${fmtNum(next.days, 1)} d`;
-    document.getElementById('obraSimSelinhosOut').textContent = `~${fmtSelinhos(next.selinhos)}`;
+  let curObraDays = shownDays;
+  let curObraSelinhos = shownSelinhos;
+
+  const applyObraBudget = (budgetVal) => {
+    const cleanBudget = Math.max(0, Math.round(Number(budgetVal) || 0));
+    obraSimSlider = cleanBudget;
+    const sliderEl = document.getElementById('obraSimInput');
+    if (sliderEl) {
+      if (cleanBudget > Number(sliderEl.max)) sliderEl.max = String(cleanBudget);
+      sliderEl.value = String(cleanBudget);
+    }
+    const next = interpolateObraDaysForExtraBudget(cards, cleanBudget, account.dailyLimit, account.upgradesUsedToday);
+    curObraDays = next.days;
+    curObraSelinhos = next.selinhos;
+    document.getElementById('obraSimBudgetVal').textContent = `+${cleanBudget} L1`;
+    document.getElementById('obraSimDaysOut').value = `~${fmtNum(next.days, 1)} d`;
+    document.getElementById('obraSimSelinhosOut').value = `~${fmtSelinhos(next.selinhos)}`;
+    document.getElementById('obraSimRemOut').textContent = `${prog.remainingCards}/${prog.totalCards}`;
     document.getElementById('obraSimMixOut').innerHTML = `Mistura ótima: <strong>${escapeHtml(next.mixLabel)}</strong>`;
+    document.getElementById('obraSimStatusNote').textContent =
+      'Prévia no inventário atual — clique em "Simular e salvar" para fixar.';
+  };
+
+  document.getElementById('obraSimInput')?.addEventListener('input', (e) => {
+    applyObraBudget(e.target.value);
+  });
+
+  const obraDaysInp = document.getElementById('obraSimDaysOut');
+  obraDaysInp?.addEventListener('focus', () => {
+    obraDaysInp.value = fmtNum(curObraDays, 1);
+    obraDaysInp.select();
+  });
+  obraDaysInp?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      obraDaysInp.blur();
+    } else if (e.key === 'Escape') {
+      obraDaysInp.value = `~${fmtNum(curObraDays, 1)} d`;
+      obraDaysInp.blur();
+    }
+  });
+  obraDaysInp?.addEventListener('blur', () => {
+    const parsed = parseDaysInput(obraDaysInp.value);
+    if (parsed === null || Math.abs(parsed - curObraDays) < 0.05) {
+      obraDaysInp.value = `~${fmtNum(curObraDays, 1)} d`;
+      return;
+    }
+    const needed = solveObraExtraBudgetForTargetDays(cards, parsed, account.dailyLimit, account.upgradesUsedToday);
+    applyObraBudget(needed);
+  });
+
+  const obraSelInp = document.getElementById('obraSimSelinhosOut');
+  obraSelInp?.addEventListener('focus', () => {
+    obraSelInp.value = fmtSelinhos(curObraSelinhos);
+    obraSelInp.select();
+  });
+  obraSelInp?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      obraSelInp.blur();
+    } else if (e.key === 'Escape') {
+      obraSelInp.value = `~${fmtSelinhos(curObraSelinhos)}`;
+      obraSelInp.blur();
+    }
+  });
+  obraSelInp?.addEventListener('blur', () => {
+    const parsed = parseSelinhosInput(obraSelInp.value);
+    if (parsed === null || Math.abs(parsed - curObraSelinhos) < 50) {
+      obraSelInp.value = `~${fmtSelinhos(curObraSelinhos)}`;
+      return;
+    }
+    const needed = solveObraExtraBudgetForTargetSelinhos(cards, parsed, account.dailyLimit, account.upgradesUsedToday);
+    applyObraBudget(needed);
+  });
+
+  document.getElementById('btnSaveObraSim')?.addEventListener('click', async () => {
+    const budget = Number(document.getElementById('obraSimInput')?.value ?? obraSimSlider);
+    obraSimSlider = budget;
+    const snap = interpolateObraDaysForExtraBudget(cards, budget, account.dailyLimit, account.upgradesUsedToday);
+    await store.saveObraSimProjection(obra.id, {
+      extraL1: budget,
+      savedAt: Date.now(),
+      days: snap.days,
+      selinhos: snap.selinhos,
+      remainingCards: prog.remainingCards,
+      totalCards: prog.totalCards,
+      mixLabel: snap.mixLabel
+    });
+    showToast(`Projeção da obra (+${budget} L1) congelada com o inventário atual!`);
+  });
+
+  document.getElementById('btnClearObraSim')?.addEventListener('click', async () => {
+    await store.saveObraSimProjection(obra.id, null);
+    showToast('Projeção salva removida.');
   });
 }
 
@@ -939,17 +1450,31 @@ export function renderObraEconomyTab(mainEl, obra, cards, account, ctx) {
     openUpdateDownload
   } = ctx;
 
+  const focusCard = resolveFocusedCard(obra, cards);
+  if (!focusCard) showFocusCardProgress = false;
+  const showingCard = Boolean(focusCard && showFocusCardProgress);
+  const scopeCardHtml = renderScopeSwitchCard(obra, focusCard, escapeHtml);
+  const scopeCards = showingCard && focusCard ? [focusCard] : cards;
+
   const dailyIncome = (account.selinhosPerWindow || 0) * (account.windowsPerDay || 4);
-  const evalCur = evaluateObraPolicy(
-    cards,
-    obra.strategyMode === 'ADAPTIVE' ? 'SSSS' : obra.strategyMode,
-    account.dailyLimit,
-    account.upgradesUsedToday
-  );
+  const evalCur = showingCard && focusCard
+    ? evaluatePolicy(
+        focusCard.inventory,
+        focusCard.targetLevel,
+        focusCard.strategyMode === 'ADAPTIVE' ? 'SSSS' : focusCard.strategyMode,
+        account.dailyLimit,
+        account.upgradesUsedToday
+      )
+    : evaluateObraPolicy(
+        cards,
+        obra.strategyMode === 'ADAPTIVE' ? 'SSSS' : obra.strategyMode,
+        account.dailyLimit,
+        account.upgradesUsedToday
+      );
   const totalExpectedIncome = dailyIncome * Math.max(1, evalCur.expectedDays);
   const selinhosSafe = !account.trackSelinhos || account.selinhos + totalExpectedIncome >= evalCur.expectedSelinhos;
 
-  // Agrega estatísticas e histórico de todas as cartas da obra
+  // Agrega estatísticas e histórico do escopo ativo (carta em foco OU obra inteira)
   let totalSpins = 0;
   let totalMerges = 0;
   const byLevel = {
@@ -960,7 +1485,7 @@ export function renderObraEconomyTab(mainEl, obra, cards, account, ctx) {
   };
   const combinedHistory = [];
 
-  for (const c of cards) {
+  for (const c of scopeCards) {
     totalSpins += c.stats?.spins || 0;
     totalMerges += c.stats?.merges || 0;
     for (let lvl = 1; lvl <= 4; lvl++) {
@@ -987,7 +1512,7 @@ export function renderObraEconomyTab(mainEl, obra, cards, account, ctx) {
       const realB = st.spins > 0 ? ((st.drop1 + st.destroyed) / st.spins) * 100 : null;
       return `
         <tr>
-          <td><strong>Nv ${ROMAN_LEVELS[lvl]}</strong></td>
+          <td><span class="inv-lvl-tag lvl-${lvl}">Nv ${ROMAN_LEVELS[lvl]}</span></td>
           <td>${st.spins}</td>
           <td>${realS === null ? '—' : `${fmtNum(realS, 1)}%`} <span class="muted-text">(${fmtNum((o.plus1 + o.plus2) * 100, 0)}%)</span></td>
           <td>${realB === null ? '—' : `${fmtNum(realB, 1)}%`} <span class="muted-text">(${fmtNum((o.drop1 + o.destroy) * 100, 0)}%)</span></td>
@@ -1007,18 +1532,22 @@ export function renderObraEconomyTab(mainEl, obra, cards, account, ctx) {
           else if (h.outcome === 'destroy') cls = 'hist-destroy';
           return `
             <div class="history-item ${cls}">
-              <span><strong>${escapeHtml(h.cardName)}:</strong> ${escapeHtml(h.text)}</span>
+              <span>${showingCard ? escapeHtml(h.text) : `<strong>${escapeHtml(h.cardName)}:</strong> ${escapeHtml(h.text)}`}</span>
               <span class="history-time">${fmtTime(h.ts)}</span>
             </div>
           `;
         })
         .join('')
-    : '<p class="muted-text">Nenhuma ação registrada ainda nesta obra.</p>';
+    : `<p class="muted-text">Nenhuma ação registrada ainda ${showingCard ? `em ${escapeHtml(focusCard.name)}` : 'nesta obra'}.</p>`;
+
+  const scopeCostTarget = showingCard && focusCard ? escapeHtml(focusCard.name) : 'a obra toda';
 
   mainEl.innerHTML = `
+    ${scopeCardHtml}
+
     <section class="card">
       <div class="card-header">
-        <h3 class="card-title">Selinhos & Limite Diário (Conta)</h3>
+        <h3 class="card-title">Selinhos & Limite Diário</h3>
         <button id="btnClaimWindow" class="btn-success btn-sm">+${fmtNum(account.selinhosPerWindow)} Janela</button>
       </div>
       <div class="switch-row">
@@ -1048,34 +1577,14 @@ export function renderObraEconomyTab(mainEl, obra, cards, account, ctx) {
       <div class="callout-info" style="margin-top:4px;">
         Renda configurada: <strong>${fmtNum(dailyIncome)} selinhos/dia</strong>.
         ${selinhosSafe
-          ? `Fluxo confortável para a obra toda (custo estimado ~${fmtSelinhos(evalCur.expectedSelinhos)}).`
-          : `Atenção: o custo estimado da obra (~${fmtSelinhos(evalCur.expectedSelinhos)}) supera a renda prevista para o prazo.`}
+          ? `Fluxo confortável para ${scopeCostTarget} (custo estimado ~${fmtSelinhos(evalCur.expectedSelinhos)}).`
+          : `Atenção: o custo estimado para ${scopeCostTarget} (~${fmtSelinhos(evalCur.expectedSelinhos)}) supera a renda prevista para o prazo.`}
       </div>
     </section>
 
     <section class="card">
       <div class="card-header">
-        <h3 class="card-title">Coringas da Conta (Nv 1 a 5)</h3>
-      </div>
-      <div class="mini-inv-grid" style="grid-template-columns:repeat(5,1fr);margin-top:4px;">
-        ${Array.from({ length: WILDCARD_MAX_LEVEL }, (_, i) => i + 1)
-          .map(
-            (lvl) => `
-            <div class="mini-inv-cell">
-              <span>Cor. Nv ${lvl}</span>
-              <input type="number" min="0" value="${account.wildcards[lvl] || 0}" data-obra-wc-input="${lvl}" />
-            </div>`
-          )
-          .join('')}
-      </div>
-      <p class="muted-text" style="font-size:11px;margin-top:4px;">
-        Normal: Nv k + Coringa k → Nv k+1 (até Nv 5→6). <strong>Foil:</strong> exige Coringa +1 nível (até Nv 4 + Cor. 5 → Nv 5; não existe Coringa 6).
-      </p>
-    </section>
-
-    <section class="card">
-      <div class="card-header">
-        <h3 class="card-title">Sorte Real na Obra (${escapeHtml(obra.name)})</h3>
+        <h3 class="card-title">${showingCard ? `Sorte Real — ${escapeHtml(focusCard.name)}` : `Sorte Real na Obra (${escapeHtml(obra.name)})`}</h3>
         <span class="muted-text">${totalSpins} giros • ${totalMerges} fusões</span>
       </div>
       <div class="table-wrap">
@@ -1095,7 +1604,7 @@ export function renderObraEconomyTab(mainEl, obra, cards, account, ctx) {
 
     <section class="card">
       <div class="card-header">
-        <h3 class="card-title">Histórico Combinado — ${escapeHtml(obra.name)}</h3>
+        <h3 class="card-title">${showingCard ? `Histórico Local — ${escapeHtml(focusCard.name)}` : `Histórico Combinado — ${escapeHtml(obra.name)}`}</h3>
       </div>
       <div class="history-list">${histHtml}</div>
     </section>
@@ -1124,6 +1633,10 @@ export function renderObraEconomyTab(mainEl, obra, cards, account, ctx) {
     </section>
   `;
 
+  document.getElementById('btnSwapObraScope')?.addEventListener('click', () => {
+    showFocusCardProgress = !showFocusCardProgress;
+    ctx.rerender();
+  });
   document.getElementById('btnClaimWindow')?.addEventListener('click', async () => {
     await store.claimSelinhosWindow();
     showToast(`+${fmtNum(account.selinhosPerWindow)} selinhos adicionados!`);
@@ -1142,12 +1655,6 @@ export function renderObraEconomyTab(mainEl, obra, cards, account, ctx) {
   });
   document.getElementById('inpWindowsDay')?.addEventListener('change', (e) => {
     store.updateAccount({ windowsPerDay: Number(e.target.value) });
-  });
-  mainEl.querySelectorAll('[data-obra-wc-input]').forEach((inp) => {
-    inp.addEventListener('change', () => {
-      const lvl = Number(inp.dataset.obraWcInput);
-      store.updateAccount({ wildcards: { [lvl]: Number(inp.value) } });
-    });
   });
   document.getElementById('btnCopyUrlEcon')?.addEventListener('click', copyVivaldiUrl);
   document.getElementById('btnExportJson')?.addEventListener('click', exportBackup);

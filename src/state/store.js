@@ -75,6 +75,23 @@ function normalizeStats(st) {
   return base;
 }
 
+function normalizeSimProjection(proj) {
+  if (!proj || typeof proj !== 'object') return null;
+  return {
+    extraL1: Math.max(0, Math.floor(Number(proj.extraL1) || 0)),
+    savedAt: Number(proj.savedAt) || Date.now(),
+    days: Number.isFinite(Number(proj.days)) ? Number(proj.days) : 0,
+    chanceSsss:
+      proj.chanceSsss != null && Number.isFinite(Number(proj.chanceSsss)) ? Number(proj.chanceSsss) : null,
+    selinhos: Number.isFinite(Number(proj.selinhos)) ? Number(proj.selinhos) : 0,
+    mixLabel: String(proj.mixLabel || ''),
+    remainingCards:
+      proj.remainingCards != null && Number.isFinite(Number(proj.remainingCards)) ? Number(proj.remainingCards) : null,
+    totalCards:
+      proj.totalCards != null && Number.isFinite(Number(proj.totalCards)) ? Number(proj.totalCards) : null
+  };
+}
+
 function buildCardObject(input = {}) {
   const now = Date.now();
   const inv = normalizeInventory(input.inventory);
@@ -90,6 +107,7 @@ function buildCardObject(input = {}) {
     inventory: inv,
     stats: normalizeStats(input.stats),
     history: Array.isArray(input.history) ? input.history.slice(0, MAX_HISTORY_ENTRIES) : [],
+    simProjection: normalizeSimProjection(input.simProjection),
     createdAt: input.createdAt || now,
     completedAt: inv[targetLevel] >= 1 ? (input.completedAt || now) : null
   };
@@ -118,6 +136,7 @@ function buildObraObject(input = {}, validCardIds = null) {
     isFoil: Boolean(input.isFoil),
     cardIds,
     focusCardId,
+    simProjection: normalizeSimProjection(input.simProjection),
     createdAt: input.createdAt || now
   };
 }
@@ -143,6 +162,33 @@ export function createDefaultState() {
     obras: [],
     activeObraId: null
   };
+}
+
+function reconcileObraCompletedOrder(st, prevCompletedIds = null) {
+  const byId = new Map((st.cards || []).map((c) => [c.id, c]));
+  const isDone = (cid) => {
+    const c = byId.get(cid);
+    return Boolean(c && (c.inventory?.[c.targetLevel] || 0) >= 1);
+  };
+  for (const obra of st.obras || []) {
+    if (!obra.cardIds?.length) continue;
+    const incomplete = [];
+    const alreadyDone = [];
+    const newlyDone = [];
+    for (const cid of obra.cardIds) {
+      if (!isDone(cid)) {
+        incomplete.push(cid);
+      } else if (prevCompletedIds && !prevCompletedIds.has(cid)) {
+        newlyDone.push(cid);
+      } else {
+        alreadyDone.push(cid);
+      }
+    }
+    obra.cardIds = [...incomplete, ...alreadyDone, ...newlyDone];
+    if (obra.focusCardId && isDone(obra.focusCardId) && incomplete.length > 0) {
+      obra.focusCardId = incomplete[0];
+    }
+  }
 }
 
 function normalizeState(raw) {
@@ -195,7 +241,9 @@ function normalizeState(raw) {
 
   const viewMode = raw.viewMode === 'obra' ? 'obra' : 'card';
 
-  return { version: 2, viewMode, account, cards, activeCardId, obras, activeObraId };
+  const normalized = { version: 2, viewMode, account, cards, activeCardId, obras, activeObraId };
+  reconcileObraCompletedOrder(normalized);
+  return normalized;
 }
 
 function deepClone(obj) {
@@ -550,7 +598,13 @@ export class PlannerStore {
       this._pushUndo(undoLabel);
     }
     const next = deepClone(this.state);
+    const prevCompletedIds = new Set(
+      (next.cards || [])
+        .filter((c) => (c.inventory?.[c.targetLevel] || 0) >= 1)
+        .map((c) => c.id)
+    );
     mutator(next);
+    reconcileObraCompletedOrder(next, prevCompletedIds);
     this.state = normalizeState(next);
     await writeStorage(this.state);
     this._emit();
@@ -847,6 +901,22 @@ export class PlannerStore {
     await this._commit((st) => {
       st.account.selinhos = (st.account.selinhos || 0) + st.account.selinhosPerWindow;
     }, `Resgatar janela (+${amount} selinhos)`);
+  }
+
+  async saveCardSimProjection(cardId, projection) {
+    await this._commit((st) => {
+      const card = st.cards.find((c) => c.id === cardId);
+      if (!card) return;
+      card.simProjection = normalizeSimProjection(projection);
+    });
+  }
+
+  async saveObraSimProjection(obraId, projection) {
+    await this._commit((st) => {
+      const obra = st.obras.find((o) => o.id === obraId);
+      if (!obra) return;
+      obra.simProjection = normalizeSimProjection(projection);
+    });
   }
 
   async startNewDay() {

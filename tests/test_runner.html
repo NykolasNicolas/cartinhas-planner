@@ -19,9 +19,12 @@
       solvePolicyMetrics,
       computeGoalProgress,
       computeSurplusMetrics,
+      computePureFusionMissingL1,
       computeFrontier,
       evaluatePolicy,
-      interpolateDaysForExtraBudget
+      interpolateDaysForExtraBudget,
+      solveExtraBudgetForTargetDays,
+      solveExtraBudgetForTargetSelinhos
     } from '../src/engine/markov.js';
     import { runMonteCarlo, probabilityWithinBudget } from '../src/engine/montecarlo.js';
     import { getNextAction } from '../src/engine/advisor.js';
@@ -251,6 +254,71 @@
       const foilCard = storeFoil.state.cards.find((c) => c.id === foilId);
       assert('Foil Nv 4 + Coringa 5 -> Foil Nv 5 consome Coringa 5 (não Coringa 4)',
         okFoilL4 && foilCard.inventory[4] === 0 && foilCard.inventory[5] === 2 && storeFoil.state.account.wildcards[5] === 0 && storeFoil.state.account.wildcards[4] === 1);
+
+      // 11. Validar cálculo exato de Fusão Pura (L1 faltantes para garantir Nv 10 = 512 L1)
+      const pfClaire = computePureFusionMissingL1(claire.inventory, 10);
+      assert('Fusão pura Claire inicial: 129/512 L1 -> faltam 383 L1', pfClaire.ownedL1Equiv === 129 && pfClaire.missingL1 === 383 && pfClaire.totalL1Needed === 512);
+      const pfDone = computePureFusionMissingL1({ 9: 2 }, 10);
+      assert('Fusão pura com 2x Nv 9: faltam 0 L1 (garantida!)', pfDone.missingL1 === 0);
+
+      // 12. Validar Projeção Salva (congelada) do Simulador em Carta e Obra
+      await storeFoil.saveCardSimProjection(normId, {
+        extraL1: 30,
+        savedAt: 1700000000000,
+        days: 14.5,
+        chanceSsss: 96.2,
+        selinhos: 120000,
+        mixLabel: 'MSSS'
+      });
+      await storeFoil.adjustInventory(normId, 1, 25);
+      const normAfterInv = storeFoil.state.cards.find((c) => c.id === normId);
+      assert('Projeção salva da carta permanece congelada após alterar inventário',
+        normAfterInv.simProjection && normAfterInv.simProjection.extraL1 === 30 && normAfterInv.simProjection.days === 14.5);
+      const backupJson = storeFoil.exportJson();
+      await storeFoil.importJson(backupJson);
+      const normAfterImport = storeFoil.state.cards.find((c) => c.id === normId);
+      assert('Projeção salva sobrevive a export/import JSON',
+        normAfterImport.simProjection && normAfterImport.simProjection.extraL1 === 30 && normAfterImport.simProjection.chanceSsss === 96.2);
+      await storeFoil.saveCardSimProjection(normId, null);
+      assert('Limpar projeção salva volta para null', storeFoil.state.cards.find((c) => c.id === normId).simProjection === null);
+
+      // 13. Validar que personagem concluído vai automaticamente para o final do ranking e passa o foco para o próximo
+      localStorage.removeItem('cartinhas_planner_state_v1');
+      const storeDone = new PlannerStore();
+      await storeDone.init();
+      const doneObraId = await storeDone.createObra({
+        name: 'Gleipnir Done Test',
+        targetLevel: 10,
+        mode: 'FOCUS_ONE',
+        newCardNames: ['Claire Aoki', 'Shuichi Kagaya', 'Elena Aoki']
+      });
+      const doneCards0 = storeDone.getObraCards(doneObraId);
+      const [c1, c2, c3] = doneCards0;
+      await storeDone.setInventoryLevel(c1.id, 9, 2);
+      await storeDone.recordMerge(c1.id, 9, 1); // Claire chega ao Nv 10!
+      const obraAfterDone = storeDone.state.obras.find((o) => o.id === doneObraId);
+      assert('Ao concluir Claire (#1), ela vai automaticamente para o final do ranking (#3)',
+        obraAfterDone.cardIds[0] === c2.id && obraAfterDone.cardIds[1] === c3.id && obraAfterDone.cardIds[2] === c1.id,
+        obraAfterDone.cardIds.join(','));
+      assert('Ao concluir Claire (em foco), foco avança automaticamente para o próximo personagem (#1 = Shuichi)',
+        obraAfterDone.focusCardId === c2.id);
+      await storeDone.undo();
+      const obraAfterUndo = storeDone.state.obras.find((o) => o.id === doneObraId);
+      assert('Undo restaura Claire para #1 e devolve o foco para ela',
+        obraAfterUndo.cardIds[0] === c1.id && obraAfterUndo.focusCardId === c1.id);
+
+      // 14. Validar solver inverso do Simulador (digitar dias ou selinhos -> calcula cópias L1 exatas)
+      const budget7d = solveExtraBudgetForTargetDays(claire.inventory, 10, 7, 6, 0);
+      const check7d = interpolateDaysForExtraBudget(claire.inventory, 10, budget7d, 6, 0);
+      assert('Simulador inverso (7 dias) encontra cópias L1 que entregam <= 7.0 dias',
+        budget7d > 0 && check7d.days <= 7.01 && check7d.days >= 6.5,
+        `budget=${budget7d}, days=${check7d.days.toFixed(2)}`);
+
+      const budget50k = solveExtraBudgetForTargetSelinhos(claire.inventory, 10, 50000, 6, 0);
+      const check50k = interpolateDaysForExtraBudget(claire.inventory, 10, budget50k, 6, 0);
+      assert('Simulador inverso (50k selinhos) encontra cópias L1 que entregam <= 50k selinhos',
+        budget50k > 0 && check50k.selinhos <= 50500,
+        `budget=${budget50k}, selinhos=${Math.round(check50k.selinhos)}`);
 
       // Limpa localStorage de teste
       localStorage.removeItem('cartinhas_planner_state_v1');

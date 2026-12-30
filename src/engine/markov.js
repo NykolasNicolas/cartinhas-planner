@@ -192,6 +192,26 @@ export function computePureFusionYield(inventory, targetLevel = 10) {
 }
 
 /**
+ * Calcula exatamente quantas cópias Nv 1 faltam para garantir 1× carta no nível alvo
+ * APENAS fundindo direto (2->1, 0 roletas, 0 selinhos, 0 limite diário).
+ * Ex.: Nv 10 exige 2^9 = 512 equivalentes L1.
+ */
+export function computePureFusionMissingL1(inventory, targetLevel = 10) {
+  const T = Math.max(2, Math.min(10, Number(targetLevel) || 10));
+  const totalL1Needed = Math.pow(2, T - 1);
+  if ((inventory[T] || 0) >= 1) {
+    return { targetLevel: T, totalL1Needed, ownedL1Equiv: totalL1Needed, missingL1: 0, pct: 100 };
+  }
+  let ownedL1Equiv = 0;
+  for (let lvl = 1; lvl < T; lvl++) {
+    ownedL1Equiv += (inventory[lvl] || 0) * Math.pow(2, lvl - 1);
+  }
+  const missingL1 = Math.max(0, totalL1Needed - ownedL1Equiv);
+  const pct = Math.min(100, (ownedL1Equiv / totalL1Needed) * 100);
+  return { targetLevel: T, totalL1Needed, ownedL1Equiv, missingL1, pct };
+}
+
+/**
  * Calcula os "Pontos de Excedente Seguro" (base SSSS) usados no gatilho de fusão sem risco.
  */
 export function computeSurplusMetrics(inventory, targetLevel = 10) {
@@ -419,4 +439,54 @@ export function interpolateDaysForExtraBudget(inventory, targetLevel, extraL1Bud
     mixLabel: `${last.code} puro (instantâneo)`,
     sufficient: true
   };
+}
+
+function solveBudgetOnFrontierPoints(points, metricKey, targetValue) {
+  if (!points.length) return 0;
+  const sorted = [...points].sort((a, b) => a.extraL1 - b.extraL1);
+  const target = Math.max(0, Number(targetValue) || 0);
+
+  if (target >= sorted[0][metricKey]) {
+    return Math.max(0, Math.ceil(sorted[0].extraL1));
+  }
+  const last = sorted[sorted.length - 1];
+  if (target <= last[metricKey]) {
+    return Math.max(0, Math.ceil(last.extraL1));
+  }
+
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const a = sorted[i];
+    const b = sorted[i + 1];
+    if (a[metricKey] >= target && target >= b[metricKey]) {
+      const span = Math.max(1e-9, a[metricKey] - b[metricKey]);
+      const t = Math.max(0, Math.min(1, (a[metricKey] - target) / span));
+      const budget = a.extraL1 + t * (b.extraL1 - a.extraL1);
+      return Math.max(0, Math.ceil(budget));
+    }
+  }
+  return Math.max(0, Math.ceil(last.extraL1));
+}
+
+/**
+ * Inverso do simulador: dado um prazo desejado (em dias), calcula quantas cópias L1 extras são necessárias.
+ */
+export function solveExtraBudgetForTargetDays(inventory, targetLevel, targetDays, dailyLimit = DEFAULT_DAILY_LIMIT, upgradesUsedToday = 0) {
+  const frontierCodes = ['SSSS', 'MSSS', 'MMSS', 'MMSM', 'MMMM'];
+  const points = frontierCodes.map((code) => {
+    const ev = evaluatePolicy(inventory, targetLevel, code, dailyLimit, upgradesUsedToday);
+    return { extraL1: ev.extraL1, days: ev.expectedDays, selinhos: ev.expectedSelinhos };
+  });
+  return solveBudgetOnFrontierPoints(points, 'days', targetDays);
+}
+
+/**
+ * Inverso do simulador: dado um orçamento máximo de selinhos médios, calcula quantas cópias L1 extras são necessárias.
+ */
+export function solveExtraBudgetForTargetSelinhos(inventory, targetLevel, targetSelinhos, dailyLimit = DEFAULT_DAILY_LIMIT, upgradesUsedToday = 0) {
+  const frontierCodes = ['SSSS', 'MSSS', 'MMSS', 'MMSM', 'MMMM'];
+  const points = frontierCodes.map((code) => {
+    const ev = evaluatePolicy(inventory, targetLevel, code, dailyLimit, upgradesUsedToday);
+    return { extraL1: ev.extraL1, days: ev.expectedDays, selinhos: ev.expectedSelinhos };
+  });
+  return solveBudgetOnFrontierPoints(points, 'selinhos', targetSelinhos);
 }

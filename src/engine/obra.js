@@ -5,7 +5,8 @@ import { POLICY_DEFINITIONS, DEFAULT_DAILY_LIMIT, ROULETTE_ODDS, ROMAN_LEVELS } 
 import {
   computeGoalProgress,
   computeSurplusMetrics,
-  evaluatePolicy
+  evaluatePolicy,
+  computePureFusionMissingL1
 } from './markov.js';
 import { runMonteCarlo } from './montecarlo.js';
 import { getNextAction } from './advisor.js';
@@ -48,6 +49,23 @@ export function computeObraProgress(cards) {
     allCompleted,
     perCard
   };
+}
+
+/**
+ * Soma exata de cópias Nv 1 faltantes para garantir TODAS as cartas da obra apenas por fusão pura (0 roletas).
+ */
+export function computeObraPureFusionMissingL1(cards) {
+  let totalL1Needed = 0;
+  let ownedL1Equiv = 0;
+  let missingL1 = 0;
+  for (const card of cards) {
+    const pf = computePureFusionMissingL1(card.inventory || {}, card.targetLevel || 10);
+    totalL1Needed += pf.totalL1Needed;
+    ownedL1Equiv += Math.min(pf.totalL1Needed, pf.ownedL1Equiv);
+    missingL1 += pf.missingL1;
+  }
+  const pct = totalL1Needed > 0 ? Math.min(100, (ownedL1Equiv / totalL1Needed) * 100) : 100;
+  return { totalL1Needed, ownedL1Equiv, missingL1, pct };
 }
 
 /**
@@ -163,6 +181,50 @@ export function interpolateObraDaysForExtraBudget(cards, extraL1Budget, dailyLim
     mixLabel: `${last.code} puro (instantâneo)`,
     sufficient: true
   };
+}
+
+function solveObraBudgetOnPoints(points, metricKey, targetValue) {
+  if (!points.length) return 0;
+  const sorted = [...points].sort((a, b) => a.extraL1 - b.extraL1);
+  const target = Math.max(0, Number(targetValue) || 0);
+
+  if (target >= sorted[0][metricKey]) {
+    return Math.max(0, Math.ceil(sorted[0].extraL1));
+  }
+  const last = sorted[sorted.length - 1];
+  if (target <= last[metricKey]) {
+    return Math.max(0, Math.ceil(last.extraL1));
+  }
+
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const a = sorted[i];
+    const b = sorted[i + 1];
+    if (a[metricKey] >= target && target >= b[metricKey]) {
+      const span = Math.max(1e-9, a[metricKey] - b[metricKey]);
+      const t = Math.max(0, Math.min(1, (a[metricKey] - target) / span));
+      const budget = a.extraL1 + t * (b.extraL1 - a.extraL1);
+      return Math.max(0, Math.ceil(budget));
+    }
+  }
+  return Math.max(0, Math.ceil(last.extraL1));
+}
+
+export function solveObraExtraBudgetForTargetDays(cards, targetDays, dailyLimit = DEFAULT_DAILY_LIMIT, upgradesUsedToday = 0) {
+  const frontierCodes = ['SSSS', 'MSSS', 'MMSS', 'MMSM', 'MMMM'];
+  const points = frontierCodes.map((code) => {
+    const ev = evaluateObraPolicy(cards, code, dailyLimit, upgradesUsedToday);
+    return { extraL1: ev.extraL1, days: ev.expectedDays, selinhos: ev.expectedSelinhos };
+  });
+  return solveObraBudgetOnPoints(points, 'days', targetDays);
+}
+
+export function solveObraExtraBudgetForTargetSelinhos(cards, targetSelinhos, dailyLimit = DEFAULT_DAILY_LIMIT, upgradesUsedToday = 0) {
+  const frontierCodes = ['SSSS', 'MSSS', 'MMSS', 'MMSM', 'MMMM'];
+  const points = frontierCodes.map((code) => {
+    const ev = evaluateObraPolicy(cards, code, dailyLimit, upgradesUsedToday);
+    return { extraL1: ev.extraL1, days: ev.expectedDays, selinhos: ev.expectedSelinhos };
+  });
+  return solveObraBudgetOnPoints(points, 'selinhos', targetSelinhos);
 }
 
 function percentile(sortedArr, p) {
