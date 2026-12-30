@@ -11,6 +11,11 @@ on:
       - 'src/**'
       - 'icons/**'
   workflow_dispatch:
+    inputs:
+      repack_tag:
+        description: 'Opcional: reempacotar uma tag existente (ex.: v1.0.0) no padrão cartinhas-planner/'
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -24,7 +29,23 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Reempacotar release existente (se repack_tag informado)
+        if: inputs.repack_tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.repack_tag }}
+        run: |
+          git checkout "$TAG"
+          ZIP_NAME="cartinhas-planner-${TAG}.zip"
+          rm -rf build_pkg
+          mkdir -p build_pkg/cartinhas-planner
+          cp -r manifest.json background.js panel.html styles.css icons src build_pkg/cartinhas-planner/
+          (cd build_pkg && zip -r "../$ZIP_NAME" cartinhas-planner)
+          rm -rf build_pkg
+          gh release upload "$TAG" "$ZIP_NAME" --clobber
+
       - name: Ler versão do manifest.json
+        if: inputs.repack_tag == ''
         id: ver
         run: |
           VERSION=$(node -p "require('./manifest.json').version")
@@ -38,7 +59,7 @@ jobs:
           fi
 
       - name: Empacotar extensão (.zip)
-        if: steps.ver.outputs.exists == 'false'
+        if: inputs.repack_tag == '' && steps.ver.outputs.exists == 'false'
         run: |
           ZIP_NAME="cartinhas-planner-${{ steps.ver.outputs.tag }}.zip"
           rm -rf build_pkg
@@ -49,7 +70,7 @@ jobs:
           echo "zip_name=${ZIP_NAME}" >> "$GITHUB_ENV"
 
       - name: Criar GitHub Release automaticamente
-        if: steps.ver.outputs.exists == 'false'
+        if: inputs.repack_tag == '' && steps.ver.outputs.exists == 'false'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
