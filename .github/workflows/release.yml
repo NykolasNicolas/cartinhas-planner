@@ -41,7 +41,11 @@ jobs:
         if: steps.ver.outputs.exists == 'false'
         run: |
           ZIP_NAME="cartinhas-planner-${{ steps.ver.outputs.tag }}.zip"
-          zip -r "$ZIP_NAME" manifest.json background.js panel.html styles.css icons src
+          rm -rf build_pkg
+          mkdir -p build_pkg/cartinhas-planner
+          cp -r manifest.json background.js panel.html styles.css icons src build_pkg/cartinhas-planner/
+          (cd build_pkg && zip -r "../$ZIP_NAME" cartinhas-planner)
+          rm -rf build_pkg
           echo "zip_name=${ZIP_NAME}" >> "$GITHUB_ENV"
 
       - name: Criar GitHub Release automaticamente
@@ -60,17 +64,17 @@ jobs:
             ### Como instalar no navegador (Vivaldi, Chrome, Edge ou Brave)
 
             1. Role até **Assets** abaixo e clique em **`${{ env.zip_name }}`** para baixar.
-            2. **Extraia o `.zip`** em uma pasta fixa no seu computador (por exemplo, `Documentos/cartinhas-planner`). *Não apague essa pasta depois de instalar.*
+            2. **Extraia o `.zip`** em um local fixo no seu computador (por exemplo, em `Documentos` — será criada a pasta **`cartinhas-planner`**). *Não apague essa pasta depois de instalar.*
             3. Abra a página de **Gerenciar extensões** do seu navegador.
             4. Ative o **Modo do desenvolvedor** (chave no canto superior direito).
-            5. Clique em **Carregar sem compactação** (*Load unpacked*) e selecione a pasta onde você extraiu os arquivos (a pasta que contém o `manifest.json`).
+            5. Clique em **Carregar sem compactação** (*Load unpacked*) e selecione a pasta **`cartinhas-planner`** (a que contém o `manifest.json`).
 
             ---
 
             ### Como atualizar (se você já usa uma versão anterior)
 
             1. Baixe o novo arquivo **`${{ env.zip_name }}`** em **Assets** abaixo.
-            2. Extraia o conteúdo **por cima da mesma pasta** da extensão, substituindo os arquivos antigos.
+            2. Extraia o `.zip` **no mesmo local onde fica a sua pasta `cartinhas-planner`** e clique em **Substituir os arquivos no destino**.
             3. Abra **Gerenciar extensões** no seu navegador e clique no ícone **↻ (Atualizar)** no cartão do **Cartinhas Planner**.
 
             > **Seus dados não são perdidos:** cartas, inventário, saldo e histórico continuam salvos normalmente após a atualização.
