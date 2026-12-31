@@ -10,9 +10,9 @@ const CACHE_KEY = 'cartinhas_planner_update_cache_v1';
 
 export function getCurrentVersion() {
   if (typeof chrome !== 'undefined' && chrome.runtime?.getManifest) {
-    return chrome.runtime.getManifest().version || '1.1.3';
+    return chrome.runtime.getManifest().version || '1.1.4';
   }
-  return '1.1.3';
+  return '1.1.4';
 }
 
 export function normalizeVersion(v) {

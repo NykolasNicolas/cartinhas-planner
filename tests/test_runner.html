@@ -320,6 +320,29 @@
         budget50k > 0 && check50k.selinhos <= 50500,
         `budget=${budget50k}, selinhos=${Math.round(check50k.selinhos)}`);
 
+      // 15. Validar renda imediata em selinhos ao fundir carta (3^(lvl-1), ou dobro se Foil)
+      localStorage.removeItem('cartinhas_planner_state_v1');
+      const storeFuse = new PlannerStore();
+      await storeFuse.init();
+      await storeFuse.updateAccount({ selinhos: 1000, trackSelinhos: true, wildcards: { 4: 1 } });
+      const fNormId = await storeFuse.createCard({ name: 'Fuse Normal', targetLevel: 10, isFoil: false, inventory: { 2: 2, 4: 1, 6: 2 } });
+      const fFoilId = await storeFuse.createCard({ name: 'Fuse Foil', targetLevel: 10, isFoil: true, inventory: { 2: 2 } });
+
+      await storeFuse.recordMerge(fNormId, 2, 1); // Nv 3 -> +9 selinhos
+      assert('Fusão Normal 2x Nv 2 -> Nv 3 soma +9 selinhos (1009)', storeFuse.state.account.selinhos === 1009);
+
+      await storeFuse.recordMerge(fNormId, 6, 1); // Nv 7 -> +729 selinhos
+      assert('Fusão Normal 2x Nv 6 -> Nv 7 soma +729 selinhos (1738)', storeFuse.state.account.selinhos === 1738);
+
+      await storeFuse.recordMerge(fFoilId, 2, 1); // Foil Nv 3 -> +18 selinhos
+      assert('Fusão Foil 2x Nv 2 -> Nv 3 soma +18 selinhos (1756)', storeFuse.state.account.selinhos === 1756);
+
+      await storeFuse.useWildcardMerge(fNormId, 4); // Coringa Nv 4 -> Nv 5 (+81 selinhos)
+      assert('Fusão com Coringa Nv 4 -> Nv 5 soma +81 selinhos (1837)', storeFuse.state.account.selinhos === 1837);
+
+      await storeFuse.undo();
+      assert('Undo desfaz a soma de selinhos da fusão (volta p/ 1756)', storeFuse.state.account.selinhos === 1756);
+
       // Limpa localStorage de teste
       localStorage.removeItem('cartinhas_planner_state_v1');
     } catch (err) {

@@ -740,12 +740,16 @@ function renderNowTab(card, account, canUndo) {
 
   $('btnMergeOne')?.addEventListener('click', async () => {
     await store.recordMerge(card.id, action.level, 1);
-    showToast(`Fusão feita: 2× Nv ${action.level} → 1× Nv ${action.nextLevel}!`);
+    const gained = cardPoints(action.nextLevel, Boolean(card.isFoil));
+    const reward = account.trackSelinhos ? ` (+${fmtNum(gained)} selinhos)` : '';
+    showToast(`Fusão feita: 2× Nv ${action.level} → 1× Nv ${action.nextLevel}${reward}!`);
   });
 
   $('btnMergeAllSafe')?.addEventListener('click', async () => {
     await store.recordMerge(card.id, action.level, action.availablePairs);
-    showToast(`${action.availablePairs} fusões feitas: ${action.availablePairs * 2}× Nv ${action.level} → ${action.availablePairs}× Nv ${action.nextLevel}!`);
+    const gained = action.availablePairs * cardPoints(action.nextLevel, Boolean(card.isFoil));
+    const reward = account.trackSelinhos ? ` (+${fmtNum(gained)} selinhos)` : '';
+    showToast(`${action.availablePairs} fusões feitas: ${action.availablePairs * 2}× Nv ${action.level} → ${action.availablePairs}× Nv ${action.nextLevel}${reward}!`);
   });
 
   $('btnQuickClaimHero')?.addEventListener('click', async () => {
@@ -823,7 +827,11 @@ function renderNowTab(card, account, canUndo) {
       const lvl = Number(btn.dataset.useWc);
       const reqWc = requiredWildcardLevel(lvl, Boolean(card.isFoil));
       const ok = await store.useWildcardMerge(card.id, lvl);
-      if (ok) showToast(`Coringa Nv ${reqWc} usado: Nv ${lvl} → Nv ${lvl + 1}!`);
+      if (ok) {
+        const gained = cardPoints(lvl + 1, Boolean(card.isFoil));
+        const reward = account.trackSelinhos ? ` (+${fmtNum(gained)} selinhos)` : '';
+        showToast(`Coringa Nv ${reqWc} usado: Nv ${lvl} → Nv ${lvl + 1}${reward}!`);
+      }
     });
   });
 }

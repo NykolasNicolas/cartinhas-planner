@@ -7,6 +7,7 @@ import {
   DEFAULT_WINDOWS_PER_DAY,
   ROULETTE_ODDS,
   WILDCARD_MAX_LEVEL,
+  cardPoints,
   requiredWildcardLevel,
   emptyInventory,
   createClaireAokiTemplate
@@ -828,12 +829,21 @@ export class PlannerStore {
       card.inventory[lvl + 1] = (card.inventory[lvl + 1] || 0) + actualPairs;
       card.stats.merges += actualPairs;
 
+      const selinhosGained = actualPairs * cardPoints(lvl + 1, Boolean(card.isFoil));
+      if (st.account.trackSelinhos) {
+        st.account.selinhos = (st.account.selinhos || 0) + selinhosGained;
+      }
+      const rewardSuffix = st.account.trackSelinhos
+        ? ` (+${selinhosGained.toLocaleString('pt-BR')} selinhos)`
+        : '';
+
       card.history.unshift({
         ts: Date.now(),
         kind: 'MERGE',
         level: lvl,
         pairs: actualPairs,
-        text: `Fusão gratuita: ${actualPairs * 2}× Nv ${lvl} → ${actualPairs}× Nv ${lvl + 1}`
+        selinhosGained: st.account.trackSelinhos ? selinhosGained : 0,
+        text: `Fusão gratuita: ${actualPairs * 2}× Nv ${lvl} → ${actualPairs}× Nv ${lvl + 1}${rewardSuffix}`
       });
       card.history = card.history.slice(0, MAX_HISTORY_ENTRIES);
       card.completedAt = card.inventory[card.targetLevel] >= 1 ? (card.completedAt || Date.now()) : null;
@@ -860,13 +870,22 @@ export class PlannerStore {
       st.account.wildcards[wcLvl]--;
       card.inventory[lvl + 1] = (card.inventory[lvl + 1] || 0) + 1;
       card.stats.wildcardsUsed++;
+
+      const selinhosGained = cardPoints(lvl + 1, Boolean(card.isFoil));
+      if (st.account.trackSelinhos) {
+        st.account.selinhos = (st.account.selinhos || 0) + selinhosGained;
+      }
+      const rewardSuffix = st.account.trackSelinhos
+        ? ` (+${selinhosGained.toLocaleString('pt-BR')} selinhos)`
+        : '';
       const foilTag = card.isFoil ? ' Foil' : '';
       card.history.unshift({
         ts: Date.now(),
         kind: 'WILDCARD',
         level: lvl,
         wildcardLevel: wcLvl,
-        text: `Coringa Nv ${wcLvl}: 1×${foilTag} Nv ${lvl} + 1× Coringa Nv ${wcLvl} → 1×${foilTag} Nv ${lvl + 1}`
+        selinhosGained: st.account.trackSelinhos ? selinhosGained : 0,
+        text: `Coringa Nv ${wcLvl}: 1×${foilTag} Nv ${lvl} + 1× Coringa Nv ${wcLvl} → 1×${foilTag} Nv ${lvl + 1}${rewardSuffix}`
       });
       card.history = card.history.slice(0, MAX_HISTORY_ENTRIES);
       card.completedAt = card.inventory[card.targetLevel] >= 1 ? (card.completedAt || Date.now()) : null;

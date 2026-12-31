@@ -704,13 +704,17 @@ export function renderObraNowTab(mainEl, obra, cards, account, canUndo, ctx) {
   document.getElementById('btnObraMergeOne')?.addEventListener('click', async () => {
     if (!targetCard) return;
     await store.recordMerge(targetCard.id, action.level, 1);
-    showToast(`${targetCard.name}: Fusão 2× Nv ${action.level} → 1× Nv ${action.nextLevel}!`);
+    const gained = cardPoints(action.nextLevel, Boolean(targetCard.isFoil));
+    const reward = account.trackSelinhos ? ` (+${fmtNum(gained)} selinhos)` : '';
+    showToast(`${targetCard.name}: Fusão 2× Nv ${action.level} → 1× Nv ${action.nextLevel}${reward}!`);
   });
 
   document.getElementById('btnObraMergeAllSafe')?.addEventListener('click', async () => {
     if (!targetCard) return;
     await store.recordMerge(targetCard.id, action.level, action.availablePairs);
-    showToast(`${targetCard.name}: ${action.availablePairs} fusões concluídas!`);
+    const gained = action.availablePairs * cardPoints(action.nextLevel, Boolean(targetCard.isFoil));
+    const reward = account.trackSelinhos ? ` (+${fmtNum(gained)} selinhos)` : '';
+    showToast(`${targetCard.name}: ${action.availablePairs} fusões concluídas${reward}!`);
   });
 
   document.getElementById('btnQuickClaimHero')?.addEventListener('click', async () => {
@@ -921,7 +925,11 @@ export function renderObraNowTab(mainEl, obra, cards, account, canUndo, ctx) {
       const c = cards.find((x) => x.id === cid);
       const reqWc = requiredWildcardLevel(lvl, Boolean(c?.isFoil));
       const ok = await store.useWildcardMerge(cid, lvl);
-      if (ok) showToast(`${c?.name || ''}: Coringa Nv ${reqWc} usado → Nv ${lvl + 1}!`);
+      if (ok) {
+        const gained = cardPoints(lvl + 1, Boolean(c?.isFoil));
+        const reward = account.trackSelinhos ? ` (+${fmtNum(gained)} selinhos)` : '';
+        showToast(`${c?.name || ''}: Coringa Nv ${reqWc} usado → Nv ${lvl + 1}${reward}!`);
+      }
     });
   });
 }
